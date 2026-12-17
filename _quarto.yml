@@ -24,7 +24,7 @@ website:
         href: code-of-conduct.qmd
     right:
       - icon: github
-        href: https://github.com/YOUR-ORG/amss-2027-obis-erddap-workshop
+        href: https://github.com/marinednadude/amss-2027-obis-erddap-workshop
         aria-label: GitHub Repository
 
   sidebar:
@@ -48,7 +48,7 @@ website:
       Hosted at the **Alaska Marine Science Symposium (AMSS)** | Jan 25, 2027  
       NOAA AOML / NGI • NOAA PMEL / CICOES
     right: |
-      [Improve this page](https://github.com/YOUR-ORG/amss-2027-obis-erddap-workshop) • [Code of Conduct](code-of-conduct.qmd)
+      [Improve this page](https://github.com/marinednadude/amss-2027-obis-erddap-workshop) • [Code of Conduct](code-of-conduct.qmd)
 
 format:
   html:
