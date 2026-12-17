@@ -278,35 +278,58 @@ if (file.exists(matchup_cache_file)) {
   cod_sst_matched <- readRDS(matchup_cache_file)
   message("Loaded cached OBIS + MUR SST matchups: ", nrow(cod_sst_matched), " records.")
 } else {
-  # Extract analysed_sst at each Pacific cod (lon, lat, date) coordinate
+  # Ensure clean non-NA vectors in "YYYY-MM-DD" format for rxtracto()
+  valid_idx <- !is.na(cod_workshop$decimalLongitude) &
+    !is.na(cod_workshop$decimalLatitude) &
+    !is.na(cod_workshop$obs_date)
+
+  cod_valid <- cod_workshop[valid_idx, ]
+
+  # Extract analysed_sst along the (lon, lat, time) trajectory
   sst_extract <- rerddapXtracto::rxtracto(
-    dataInfo  = mur_info,
-    parameter = "analysed_sst",
-    xcoord    = cod_workshop$decimalLongitude,
-    ycoord    = cod_workshop$decimalLatitude,
-    tcoord    = as.character(cod_workshop$obs_date),
-    xlen      = 0.03,  # +/- 0.015 deg longitude neighborhood (~1 km at 58°N)
-    ylen      = 0.03,  # +/- 0.015 deg latitude neighborhood (~1.6 km)
-    progress_bar = TRUE
+    dataInfo     = mur_info,
+    parameter    = "analysed_sst",
+    xcoord       = as.numeric(cod_valid$decimalLongitude),
+    ycoord       = as.numeric(cod_valid$decimalLatitude),
+    tcoord       = format(cod_valid$obs_date, "%Y-%m-%d"),
+    xlen         = 0.03,
+    ylen         = 0.03,
+    progress_bar = FALSE
   )
 
-  # Bind extracted SST summary metrics back onto our tidy OBIS tibble
-  cod_sst_matched <- cod_workshop |>
+  # Guard against atomic vectors or unexpected return structures
+  if (!is.list(sst_extract) && !is.data.frame(sst_extract)) {
+    stop(
+      "rxtracto() returned a non-list/non-data.frame object of class '",
+      paste(class(sst_extract), collapse = ", "),
+      "'. Check xcoord, ycoord, and tcoord values."
+    )
+  }
+
+  sst_df <- as.data.frame(sst_extract, stringsAsFactors = FALSE)
+
+  mean_col <- intersect(c("mean", "mean analysed_sst"), names(sst_df))[1]
+  sd_col   <- intersect(c("stdev", "stdev analysed_sst"), names(sst_df))[1]
+  n_col    <- intersect(c("n", "n analysed_sst"), names(sst_df))[1]
+
+  if (is.na(mean_col)) {
+    stop("Could not find a mean SST column in rxtracto() output. Columns: ",
+         paste(names(sst_df), collapse = ", "))
+  }
+
+  cod_sst_matched <- cod_valid |>
     mutate(
-      sst_mean_raw = sst_extract$`mean analysed_sst`,
-      sst_sd       = sst_extract$`stdev analysed_sst`,
-      sst_n_pixels = sst_extract$`n analysed_sst`,
-      # Defensive unit check: some OPeNDAP/THREDDS MUR mirrors serve Kelvin (> 200),
-      # whereas NOAA CoastWatch ERDDAP serves degrees Celsius. Convert if Kelvin!
-      sst_c = if_else(sst_mean_raw > 100, sst_mean_raw - 273.15, sst_mean_raw)
+      sst_mean_raw = as.numeric(sst_df[[mean_col]]),
+      sst_sd       = if (!is.na(sd_col)) as.numeric(sst_df[[sd_col]]) else NA_real_,
+      sst_n_pixels = if (!is.na(n_col)) as.numeric(sst_df[[n_col]]) else NA_real_,
+      sst_c        = if_else(sst_mean_raw > 100, sst_mean_raw - 273.15, sst_mean_raw)
     ) |>
-    # Remove any ice-covered or land-masked points where no valid SST pixel existed
     filter(!is.na(sst_c))
 
   saveRDS(cod_sst_matched, matchup_cache_file)
 }
 
-# Inspect our merged biological-physical dataset!
+# Inspect our merged biological-physical dataset
 cod_sst_matched |>
   select(obs_date, region, decimalLongitude, decimalLatitude, sst_c, sst_sd) |>
   head(10)
