@@ -14,7 +14,7 @@ Welcome to the **AMSS 2027 OBIS + ERDDAP Workshop**! This guide covers event log
   * **Luke Thompson** (NOAA AOML / NGI)
   * **Sean McAllister** (NOAA PMEL / CICOES)
   * **Zack Gold** (NOAA PMEL)
-* **GitHub Repository:** `https://github.com/YOUR-ORG/amss-2027-obis-erddap-workshop`
+* **GitHub Repository:** `https://github.com/marinednadude/amss-2027-obis-erddap-workshop`
 
 ---
 
