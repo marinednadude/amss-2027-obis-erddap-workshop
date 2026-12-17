@@ -105,25 +105,25 @@ Using Apache `arrow` in R, we can query this anonymous S3 bucket lazily using `d
 :::
 
 ```{r obis-speciesgrids, eval=TRUE}
-# Connect anonymously to the public OBIS speciesgrids S3 bucket via arrow
-s3_uri <- "s3://obis-products/speciesgrids/h3_7/data.parquet?anonymous=true"
-
-# Wrap in tryCatch in case conference firewall blocks outbound S3 ports
+# Connect anonymously to the S3 directory prefix (NOT the .parquet filename)
 cod_h3_ak <- tryCatch({
-  open_dataset(s3_uri) |>
-    # Filter at the Parquet predicate level BEFORE pulling into R memory
-    filter(
-      AphiaID == cod_aphia_id
-    ) |>
+  bucket <- arrow::s3_bucket(
+    "obis-products/speciesgrids/h3_7",
+    anonymous = TRUE
+  )
+
+  # Lazy-query the Parquet dataset in place on S3 without downloading the full file
+  arrow::open_dataset(bucket) |>
+    filter(AphiaID == cod_aphia_id) |>
+    select(any_of(c("cell", "AphiaID", "species", "records", "min_year", "max_year"))) |>
     collect() |>
-    # Convert H3 resolution-7 cell index to cell centroid lon/lat coordinates
+    # Convert H3 resolution-7 cell IDs to lon/lat centroids
     mutate(
-      coords = h3jsr::cell_to_point(h3_07, simple = FALSE),
-      longitude = st_coordinates(coords)[, 1],
-      latitude  = st_coordinates(coords)[, 2]
+      coords    = h3jsr::cell_to_point(cell, simple = FALSE),
+      longitude = sf::st_coordinates(coords)[, 1],
+      latitude  = sf::st_coordinates(coords)[, 2]
     ) |>
     select(-coords) |>
-    # Filter to our Alaska study window
     filter(
       between(longitude, ak_xlim[1], ak_xlim[2]),
       between(latitude,  ak_ylim[1], ak_ylim[2])
@@ -278,55 +278,68 @@ if (file.exists(matchup_cache_file)) {
   cod_sst_matched <- readRDS(matchup_cache_file)
   message("Loaded cached OBIS + MUR SST matchups: ", nrow(cod_sst_matched), " records.")
 } else {
-  # Ensure clean non-NA vectors in "YYYY-MM-DD" format for rxtracto()
   valid_idx <- !is.na(cod_workshop$decimalLongitude) &
     !is.na(cod_workshop$decimalLatitude) &
     !is.na(cod_workshop$obs_date)
 
   cod_valid <- cod_workshop[valid_idx, ]
 
-  # Extract analysed_sst along the (lon, lat, time) trajectory
-  sst_extract <- rerddapXtracto::rxtracto(
-    dataInfo     = mur_info,
-    parameter    = "analysed_sst",
-    xcoord       = as.numeric(cod_valid$decimalLongitude),
-    ycoord       = as.numeric(cod_valid$decimalLatitude),
-    tcoord       = format(cod_valid$obs_date, "%Y-%m-%d"),
-    xlen         = 0.03,
-    ylen         = 0.03,
-    progress_bar = FALSE
-  )
+  # Query rxtracto() per point so a single bad date/coordinate returns NA
+  # instead of turning the entire result into a character string
+  per_point_sst <- purrr::map_dfr(seq_len(nrow(cod_valid)), function(i) {
+    lon_i  <- as.numeric(cod_valid$decimalLongitude[i])
+    lat_i  <- as.numeric(cod_valid$decimalLatitude[i])
+    date_i <- format(cod_valid$obs_date[i], "%Y-%m-%d")
 
-  # Guard against atomic vectors or unexpected return structures
-  if (!is.list(sst_extract) && !is.data.frame(sst_extract)) {
-    stop(
-      "rxtracto() returned a non-list/non-data.frame object of class '",
-      paste(class(sst_extract), collapse = ", "),
-      "'. Check xcoord, ycoord, and tcoord values."
+    res <- tryCatch(
+      rerddapXtracto::rxtracto(
+        dataInfo     = mur_info,
+        parameter    = "analysed_sst",
+        xcoord       = lon_i,
+        ycoord       = lat_i,
+        tcoord       = date_i,
+        xlen         = 0.03,
+        ylen         = 0.03,
+        progress_bar = FALSE
+      ),
+      error = function(e) paste("ERROR:", e$message)
     )
-  }
 
-  sst_df <- as.data.frame(sst_extract, stringsAsFactors = FALSE)
+    if (is.character(res)) {
+      if (i <= 5) {
+        message("Point ", i, " (", lon_i, ", ", lat_i, ", ", date_i, ") returned character: ",
+                paste(res, collapse = " | "))
+      }
+      return(tibble(
+        sst_mean_raw = NA_real_,
+        sst_sd       = NA_real_,
+        sst_n_pixels = NA_real_
+      ))
+    }
 
-  mean_col <- intersect(c("mean", "mean analysed_sst"), names(sst_df))[1]
-  sd_col   <- intersect(c("stdev", "stdev analysed_sst"), names(sst_df))[1]
-  n_col    <- intersect(c("n", "n analysed_sst"), names(sst_df))[1]
+    res_df <- as.data.frame(res, stringsAsFactors = FALSE)
+    mean_col <- intersect(c("mean", "mean analysed_sst"), names(res_df))[1]
+    sd_col   <- intersect(c("stdev", "stdev analysed_sst"), names(res_df))[1]
+    n_col    <- intersect(c("n", "n analysed_sst"), names(res_df))[1]
 
-  if (is.na(mean_col)) {
-    stop("Could not find a mean SST column in rxtracto() output. Columns: ",
-         paste(names(sst_df), collapse = ", "))
-  }
+    tibble(
+      sst_mean_raw = if (!is.na(mean_col)) suppressWarnings(as.numeric(res_df[[mean_col]][1])) else NA_real_,
+      sst_sd       = if (!is.na(sd_col))   suppressWarnings(as.numeric(res_df[[sd_col]][1]))   else NA_real_,
+      sst_n_pixels = if (!is.na(n_col))    suppressWarnings(as.numeric(res_df[[n_col]][1]))    else NA_real_
+    )
+  })
 
-  cod_sst_matched <- cod_valid |>
+  cod_sst_matched <- dplyr::bind_cols(cod_valid, per_point_sst) |>
     mutate(
-      sst_mean_raw = as.numeric(sst_df[[mean_col]]),
-      sst_sd       = if (!is.na(sd_col)) as.numeric(sst_df[[sd_col]]) else NA_real_,
-      sst_n_pixels = if (!is.na(n_col)) as.numeric(sst_df[[n_col]]) else NA_real_,
-      sst_c        = if_else(sst_mean_raw > 100, sst_mean_raw - 273.15, sst_mean_raw)
+      sst_c = if_else(!is.na(sst_mean_raw) & sst_mean_raw > 100, sst_mean_raw - 273.15, sst_mean_raw)
     ) |>
     filter(!is.na(sst_c))
 
   saveRDS(cod_sst_matched, matchup_cache_file)
+}
+
+if (nrow(cod_sst_matched) == 0) {
+  stop("No SST matchups were returned by rxtracto(). Check the printed character messages above.")
 }
 
 # Inspect our merged biological-physical dataset
