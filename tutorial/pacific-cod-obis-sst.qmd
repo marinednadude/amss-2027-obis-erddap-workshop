@@ -278,68 +278,135 @@ if (file.exists(matchup_cache_file)) {
   cod_sst_matched <- readRDS(matchup_cache_file)
   message("Loaded cached OBIS + MUR SST matchups: ", nrow(cod_sst_matched), " records.")
 } else {
-  valid_idx <- !is.na(cod_workshop$decimalLongitude) &
-    !is.na(cod_workshop$decimalLatitude) &
-    !is.na(cod_workshop$obs_date)
+  # 1. Parse the exact valid date window currently hosted on CoastWatch ERDDAP
+  time_row <- mur_info$alldata$time[mur_info$alldata$time$attribute_name == "actual_range", "value"]
+  erddap_max_date <- if (length(time_row) > 0) {
+    nums <- as.numeric(strsplit(time_row[1], ",")[[1]])
+    as.Date(as.POSIXct(nums[2], origin = "1970-01-01", tz = "UTC"))
+  } else {
+    Sys.Date() - 7
+  }
 
-  cod_valid <- cod_workshop[valid_idx, ]
+  # 2. Keep only complete records strictly inside MUR SST's valid space & time bounds
+  cod_valid <- cod_workshop |>
+    filter(
+      !is.na(decimalLongitude),
+      !is.na(decimalLatitude),
+      !is.na(obs_date),
+      obs_date >= as.Date("2002-06-02"),
+      obs_date <= erddap_max_date
+    )
 
-  # Query rxtracto() per point so a single bad date/coordinate returns NA
-  # instead of turning the entire result into a character string
-  per_point_sst <- purrr::map_dfr(seq_len(nrow(cod_valid)), function(i) {
-    lon_i  <- as.numeric(cod_valid$decimalLongitude[i])
-    lat_i  <- as.numeric(cod_valid$decimalLatitude[i])
-    date_i <- format(cod_valid$obs_date[i], "%Y-%m-%d")
+  message("Matching ", nrow(cod_valid), " OBIS occurrences to MUR SST (max ERDDAP date: ", erddap_max_date, ")...")
 
-    res <- tryCatch(
+  # 3. Primary method: vectorized rxtracto() using ERDDAP's fast server-side Bilinear interpolation
+  #    (1 single HTTP request for all 400 points, ~3 seconds!)
+  sst_extract <- tryCatch(
+    rerddapXtracto::rxtracto(
+      dataInfo     = mur_info,
+      parameter    = "analysed_sst",
+      xcoord       = as.numeric(cod_valid$decimalLongitude),
+      ycoord       = as.numeric(cod_valid$decimalLatitude),
+      tcoord       = format(cod_valid$obs_date, "%Y-%m-%d"),
+      interp       = c("Bilinear", "4"), # Uses ERDDAP interpolate service (4x4 neighborhood)
+      progress_bar = FALSE
+    ),
+    error = function(e) paste("RXTRACTO_ERROR:", e$message)
+  )
+
+  # If older rerddapXtracto on CRAN doesn't have `interp`, try standard vectorized rxtracto()
+  if (is.character(sst_extract) && grepl("unused argument.*interp", sst_extract[1])) {
+    sst_extract <- tryCatch(
       rerddapXtracto::rxtracto(
         dataInfo     = mur_info,
         parameter    = "analysed_sst",
-        xcoord       = lon_i,
-        ycoord       = lat_i,
-        tcoord       = date_i,
+        xcoord       = as.numeric(cod_valid$decimalLongitude),
+        ycoord       = as.numeric(cod_valid$decimalLatitude),
+        tcoord       = format(cod_valid$obs_date, "%Y-%m-%d"),
         xlen         = 0.03,
         ylen         = 0.03,
         progress_bar = FALSE
       ),
-      error = function(e) paste("ERROR:", e$message)
+      error = function(e) paste("RXTRACTO_ERROR:", e$message)
     )
+  }
 
-    if (is.character(res)) {
-      if (i <= 5) {
-        message("Point ", i, " (", lon_i, ", ", lat_i, ", ", date_i, ") returned character: ",
-                paste(res, collapse = " | "))
+  # 4. Parse rxtracto() output (using check.names = FALSE so spaces aren't turned into dots!)
+  if (is.list(sst_extract) || is.data.frame(sst_extract)) {
+    # Extract list elements directly before coercing, avoiding make.names() mangling
+    nms <- names(sst_extract)
+    mean_col <- nms[grepl("^mean", nms)][1]
+    sd_col   <- nms[grepl("^stdev", nms)][1]
+    n_col    <- nms[grepl("^n($| )", nms)][1]
+
+    cod_sst_matched <- cod_valid |>
+      mutate(
+        sst_mean_raw = if (!is.na(mean_col)) as.numeric(sst_extract[[mean_col]]) else NA_real_,
+        sst_sd       = if (!is.na(sd_col))   as.numeric(sst_extract[[sd_col]])   else NA_real_,
+        sst_n_pixels = if (!is.na(n_col))    as.numeric(sst_extract[[n_col]])    else NA_real_,
+        sst_c        = if_else(!is.na(sst_mean_raw) & sst_mean_raw > 100, sst_mean_raw - 273.15, sst_mean_raw)
+      ) |>
+      filter(!is.na(sst_c))
+  } else {
+    message("rxtracto() returned character message: ", paste(sst_extract, collapse = " | "))
+    cod_sst_matched <- cod_valid |> slice(0)
+  }
+
+  # 5. Bulletproof fallback: Direct HTTP POST/GET to CoastWatch ERDDAP convert/interpolate.csv
+  #    Requires zero NetCDF libraries and matches hundreds of space-time points in seconds
+  if (nrow(cod_sst_matched) == 0) {
+    message("Falling back to direct CoastWatch ERDDAP interpolate.csv service...")
+
+    # Chunk into batches of 100 points so URL length stays well under HTTP GET limits
+    batches <- split(cod_valid, ceiling(seq_len(nrow(cod_valid)) / 100))
+
+    cod_sst_matched <- purrr::map_dfr(batches, function(df_batch) {
+      # Format required by ERDDAP interpolate service: time,latitude,longitude header + rows
+      tll_lines <- paste0(
+        format(df_batch$obs_date, "%Y-%m-%dT12:00:00Z"), ",",
+        round(df_batch$decimalLatitude, 5), ",",
+        round(df_batch$decimalLongitude, 5)
+      )
+      tll_table <- paste(c("time,latitude,longitude", tll_lines), collapse = "\n")
+
+      interp_url <- paste0(
+        erddap_url,
+        "convert/interpolate.csv?TimeLatLonTable=",
+        utils::URLencode(tll_table, reserved = TRUE),
+        "&requestCSV=jplMURSST41/analysed_sst/Bilinear/4"
+      )
+
+      interp_res <- tryCatch(
+        readr::read_csv(interp_url, show_col_types = FALSE),
+        error = function(e) {
+          message("Interpolate batch error: ", e$message)
+          NULL
+        }
+      )
+
+      if (is.null(interp_res) || nrow(interp_res) != nrow(df_batch)) {
+        return(df_batch |> slice(0))
       }
-      return(tibble(
-        sst_mean_raw = NA_real_,
-        sst_sd       = NA_real_,
-        sst_n_pixels = NA_real_
-      ))
-    }
 
-    res_df <- as.data.frame(res, stringsAsFactors = FALSE)
-    mean_col <- intersect(c("mean", "mean analysed_sst"), names(res_df))[1]
-    sd_col   <- intersect(c("stdev", "stdev analysed_sst"), names(res_df))[1]
-    n_col    <- intersect(c("n", "n analysed_sst"), names(res_df))[1]
+      val_col <- names(interp_res)[ncol(interp_res)]
 
-    tibble(
-      sst_mean_raw = if (!is.na(mean_col)) suppressWarnings(as.numeric(res_df[[mean_col]][1])) else NA_real_,
-      sst_sd       = if (!is.na(sd_col))   suppressWarnings(as.numeric(res_df[[sd_col]][1]))   else NA_real_,
-      sst_n_pixels = if (!is.na(n_col))    suppressWarnings(as.numeric(res_df[[n_col]][1]))    else NA_real_
-    )
-  })
+      df_batch |>
+        mutate(
+          sst_mean_raw = suppressWarnings(as.numeric(interp_res[[val_col]])),
+          sst_sd       = NA_real_,
+          sst_n_pixels = NA_real_,
+          sst_c        = if_else(!is.na(sst_mean_raw) & sst_mean_raw > 100, sst_mean_raw - 273.15, sst_mean_raw)
+        ) |>
+        filter(!is.na(sst_c))
+    })
+  }
 
-  cod_sst_matched <- dplyr::bind_cols(cod_valid, per_point_sst) |>
-    mutate(
-      sst_c = if_else(!is.na(sst_mean_raw) & sst_mean_raw > 100, sst_mean_raw - 273.15, sst_mean_raw)
-    ) |>
-    filter(!is.na(sst_c))
-
-  saveRDS(cod_sst_matched, matchup_cache_file)
-}
-
-if (nrow(cod_sst_matched) == 0) {
-  stop("No SST matchups were returned by rxtracto(). Check the printed character messages above.")
+  if (nrow(cod_sst_matched) > 0) {
+    saveRDS(cod_sst_matched, matchup_cache_file)
+    message("Successfully matched ", nrow(cod_sst_matched), " Pacific cod records with MUR SST!")
+  } else {
+    stop("Both rxtracto() and ERDDAP interpolate.csv returned 0 valid SST matchups.")
+  }
 }
 
 # Inspect our merged biological-physical dataset
