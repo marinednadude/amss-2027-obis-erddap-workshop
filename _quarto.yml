@@ -4,7 +4,7 @@ project:
 
 website:
   title: "AMSS 2027: OBIS + ERDDAP Workshop"
-  repo-url: https://github.com/YOUR-ORG/amss-2027-obis-erddap-workshop
+  repo-url: https://github.com/marinednadude/amss-2027-obis-erddap-workshop
   repo-actions: [edit, issue]
   bread-crumbs: true
   page-navigation: true
