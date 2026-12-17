@@ -1,0 +1,836 @@
+---
+title: "Combining OBIS Species Occurrences with ERDDAP Satellite Sea Ice Concentration in R"
+subtitle: "4-Hour R Tidyverse Code Training Vignette — Bearded Seal (*Erignathus barbatus*)"
+author:
+  - "Luke Thompson (NOAA AOML / NGI)"
+  - "Sean McAllister (NOAA PMEL / CICOES)"
+  - "Zack Gold (NOAA PMEL)"
+date: "2027-01-25"
+execute:
+  warning: false
+  message: false
+---
+
+## Vignette Overview & Pedagogical Roadmap
+
+Bearded seal (*Erignathus barbatus*) is a pagophilic ("ice-loving") Arctic and subarctic pinniped exhibiting strong sensitivity to seasonal and interannual shifts in sea ice extent and concentration. Pacific bearded seals (*E. barbatus nauticus*) rely on drifting broken pack ice, leads, and polynyas over shallow continental shelves in the Bering, Chukchi, and Beaufort Seas for whelping, nursing, molting, and resting between benthic foraging dives. Understanding where species occur relative to sea ice concentration is foundational to marine ecology, species management, and eDNA/survey synthesis.
+
+Across this **4-hour code training tutorial**, we build a complete, reproducible **R `tidyverse`** workflow:
+
+1. **Hour 1 — Biodiversity Data from OBIS:** Resolve taxonomy using WoRMS (`AphiaID = 137079`), query OBIS's cloud-native H3 GeoParquet `speciesgrids` product directly from AWS S3, retrieve timestamped occurrence records via `robis`, and apply `tidyverse` quality-control filters.
+2. **Hour 2 — Remotely Sensed Sea Ice Concentration from ERDDAP:** Query NOAA/NSIDC **Climate Data Record of Passive Microwave Sea Ice Concentration (`nsidcG02202v5nh1day` / `nsidcG02202v4nh1day`)** from NOAA PolarWatch / CoastWatch ERDDAP, project coordinates into NSIDC Polar Stereographic North (`EPSG:3411`), match daily satellite sea ice concentration to each individual bearded seal observation's `(x, y, date)` coordinates, and download a gridded 2D sea ice concentration raster over Alaskan Arctic waters.
+3. **Hour 3 — Side-by-Side Spatial Mapping:** Build publication-ready side-by-side Polar Stereographic maps of **(A)** OBIS *Erignathus barbatus* occurrences and **(B)** gridded sea ice concentration across the Bering, Chukchi, and Beaufort Seas using `sf`, `ggplot2`, and `patchwork`.
+4. **Hour 4 — Sea Ice Habitat Density Analysis:** Quantify bearded seal sea ice occupancy and construct kernel density plots of occurrences across sea ice concentrations (`0%–100%`).
+
+---
+
+# Hour 1: Environment Setup & Accessing OBIS Occurrences (60 min)
+
+## Step 1.1: Load Packages and Define Our Alaskan Arctic Study Domain
+
+We load our `tidyverse` data science toolkit alongside packages for marine biodiversity (`robis`, `worrms`, `arrow`, `h3jsr`), oceanographic ERDDAP servers (`rerddap`, `rerddapXtracto`), and polar spatial projections (`sf`, `rnaturalearth`, `patchwork`).
+
+We focus on the **Northern Bering, Chukchi, and Western Beaufort Seas** (`175°W to 140°W`, `56°N to 74°N`)—core Pacific bearded seal foraging, whelping, and sea-ice haulout habitat. Staying east of the `-180°` antimeridian keeps our Well-Known Text (WKT) query polygon simple for live coding while spanning seasonal ice advance and retreat zones.
+
+```{r setup}
+# Core data manipulation and visualization
+library(tidyverse)
+library(lubridate)
+
+# Marine biodiversity & cloud-native GeoParquet tools
+library(worrms)
+library(robis)
+library(arrow)
+library(h3jsr)
+
+# NOAA ERDDAP satellite data access
+library(rerddap)
+library(rerddapXtracto)
+
+# Spatial vectors, projections, basemaps, and multi-panel plot layout
+library(sf)
+library(rnaturalearth)
+library(rnaturalearthdata)
+library(patchwork)
+library(viridis)
+
+# Create a local cache directory so expensive API pulls are saved locally
+dir.create("data", showWarnings = FALSE)
+
+# Define Alaskan Arctic study domain (Northern Bering, Chukchi & Beaufort Seas)
+arctic_xlim <- c(-175, -140)
+arctic_ylim <- c(56, 74)
+
+# Construct a counter-clockwise Well-Known Text (WKT) polygon for OBIS queries
+arctic_wkt <- sprintf(
+  "POLYGON((%f %f, %f %f, %f %f, %f %f, %f %f))",
+  arctic_xlim[1], arctic_ylim[1],
+  arctic_xlim[2], arctic_ylim[1],
+  arctic_xlim[2], arctic_ylim[2],
+  arctic_xlim[1], arctic_ylim[2],
+  arctic_xlim[1], arctic_ylim[1]
+)
+
+cat("Arctic study area WKT:\n", arctic_wkt, "\n")
+```
+
+## Step 1.2: Verify Taxonomic Identity via WoRMS
+
+Like walrus, *Erignathus barbatus* has recognized subspecies in WoRMS (*Erignathus barbatus nauticus* in the Pacific/Arctic sector and *Erignathus barbatus barbatus* in the Atlantic sector). Using `like = FALSE` and filtering explicitly to `rank == "species"` resolves the accepted parent species **WoRMS AphiaID (`137079`)**, which automatically captures both species-level and child subspecies occurrence records in OBIS.
+
+```{r worms-lookup}
+# Query WoRMS with exact matching (like = FALSE) and filter strictly to Species rank
+seal_worms <- worrms::wm_records_name(
+  name = "Erignathus barbatus",
+  like = FALSE
+) |>
+  as_tibble() |>
+  filter(
+    status == "accepted",
+    str_to_lower(rank) == "species",
+    scientificname == "Erignathus barbatus"
+  ) |>
+  select(AphiaID, scientificname, authority, status, rank)
+
+print(seal_worms)
+
+# Store the single species-level AphiaID (137079)
+seal_aphia_id <- seal_worms$AphiaID[1]
+```
+
+## Step 1.3: Cloud-Native OBIS Access via `iobis/speciesgrids` (S3 GeoParquet)
+
+First, we demonstrate cloud-native spatial access using OBIS's [`iobis/speciesgrids`](https://github.com/iobis/speciesgrids#data-access) dataset hosted on AWS S3 (`s3://obis-products/speciesgrids/h3_7`). By pointing `arrow::s3_bucket()` at the S3 directory prefix (`"obis-products/speciesgrids/h3_7"`) with `anonymous = TRUE`, Arrow streams only the Parquet row groups matching `AphiaID == 137079` without downloading the full global dataset.
+
+```{r obis-speciesgrids}
+# Connect anonymously to the S3 directory prefix (not the .parquet filename)
+seal_h3_arctic <- tryCatch({
+  bucket <- arrow::s3_bucket(
+    "obis-products/speciesgrids/h3_7",
+    anonymous = TRUE
+  )
+
+  ds <- arrow::open_dataset(bucket)
+
+  # Lazy-query the Parquet dataset in place on S3 for Bearded Seal (AphiaID 137079)
+  ds |>
+    filter(AphiaID == seal_aphia_id) |>
+    select(any_of(c("cell", "AphiaID", "species", "records", "min_year", "max_year"))) |>
+    collect() |>
+    # Convert H3 resolution-7 hexagonal cell IDs to lon/lat centroids
+    mutate(
+      coords    = h3jsr::cell_to_point(cell, simple = FALSE),
+      longitude = sf::st_coordinates(coords)[, 1],
+      latitude  = sf::st_coordinates(coords)[, 2]
+    ) |>
+    select(-coords) |>
+    filter(
+      between(longitude, arctic_xlim[1], arctic_xlim[2]),
+      between(latitude,  arctic_ylim[1], arctic_ylim[2])
+    )
+}, error = function(e) {
+  message("Note: Direct S3 query skipped or timed out (", e$message, "). Proceeding with robis API.")
+  NULL
+})
+
+if (!is.null(seal_h3_arctic)) {
+  glimpse(seal_h3_arctic)
+}
+```
+
+## Step 1.4: Download Timestamped Occurrence Records via `robis`
+
+To pair individual bearded seal detections with **daily satellite sea ice concentration** on the exact calendar date of observation, we retrieve point-level Darwin Core records via `robis::occurrence()`.
+
+Because the NOAA/NSIDC Passive Microwave Sea Ice Concentration Climate Data Record begins in late **1978**, querying from `1979-01-01` onward lets us integrate multi-decadal aerial survey, passive acoustic, shipboard, and satellite telemetry records.
+
+```{r robis-download}
+obis_cache_file <- "data/obis_bearded_seal_arctic.rds"
+
+if (file.exists(obis_cache_file)) {
+  seal_raw <- readRDS(obis_cache_file)
+  message("Loaded cached OBIS bearded seal records: ", nrow(seal_raw), " rows.")
+} else {
+  seal_raw <- robis::occurrence(
+    taxonid   = seal_aphia_id,
+    geometry  = arctic_wkt,
+    startdate = "1979-01-01"
+  )
+  saveRDS(seal_raw, obis_cache_file)
+  message("Downloaded and cached OBIS bearded seal records: ", nrow(seal_raw), " rows.")
+}
+
+cat("Total raw OBIS bearded seal records retrieved:", nrow(seal_raw), "\n")
+```
+
+## Step 1.5: Tidyverse Data Cleaning, Projection to `EPSG:3411`, & Subsampling
+
+Here we clean timestamps and coordinates, classify each record into sea-ice seasons (**Advance/Maximum [Dec–May]** vs. **Retreat/Minimum [Jun–Nov]** as well as standard 4-season quarters), and project `(decimalLongitude, decimalLatitude)` into **NSIDC Sea Ice Polar Stereographic North (`EPSG:3411`)** meter coordinates (`xgrid`, `ygrid`) required by the NSIDC sea ice grid.
+
+```{r tidy-clean-obis}
+seal_clean <- seal_raw |>
+  select(any_of(c(
+    "id", "dataset_id", "scientificName", "aphiaID",
+    "decimalLongitude", "decimalLatitude", "eventDate",
+    "date_year", "basisOfRecord", "institutionCode"
+  ))) |>
+  mutate(
+    date_str = str_sub(as.character(eventDate), 1, 10),
+    obs_date = ymd(date_str, quiet = TRUE)
+  ) |>
+  filter(
+    !is.na(decimalLongitude),
+    !is.na(decimalLatitude),
+    !is.na(obs_date),
+    obs_date >= ymd("1979-01-01"),
+    between(decimalLongitude, arctic_xlim[1], arctic_xlim[2]),
+    between(decimalLatitude,  arctic_ylim[1], arctic_ylim[2])
+  ) |>
+  mutate(
+    year   = year(obs_date),
+    month  = month(obs_date),
+    season = case_when(
+      month %in% c(12, 1, 2)  ~ "Winter (DJF)",
+      month %in% c(3, 4, 5)   ~ "Spring (MAM)",
+      month %in% c(6, 7, 8)   ~ "Summer (JJA)",
+      month %in% c(9, 10, 11) ~ "Fall (SON)"
+    ),
+    season = factor(
+      season,
+      levels = c("Winter (DJF)", "Spring (MAM)", "Summer (JJA)", "Fall (SON)")
+    ),
+    ice_regime = if_else(
+      month %in% c(12, 1, 2, 3, 4, 5),
+      "Ice Advance & Maximum (Dec–May)",
+      "Ice Retreat & Minimum (Jun–Nov)"
+    ),
+    sea_basin = if_else(
+      decimalLatitude >= 65.8,
+      "Chukchi & Beaufort Seas (≥65.8°N)",
+      "Northern Bering Sea (<65.8°N)"
+    )
+  ) |>
+  # Deduplicate identical coordinate-date observations
+  distinct(decimalLongitude, decimalLatitude, obs_date, .keep_all = TRUE)
+
+# Project geographic coordinates (EPSG:4326) to NSIDC Polar Stereographic North (EPSG:3411, meters)
+seal_proj_coords <- seal_clean |>
+  st_as_sf(coords = c("decimalLongitude", "decimalLatitude"), crs = 4326, remove = FALSE) |>
+  st_transform(crs = 3411) |>
+  st_coordinates()
+
+seal_clean <- seal_clean |>
+  mutate(
+    xgrid = seal_proj_coords[, 1],
+    ygrid = seal_proj_coords[, 2]
+  )
+
+glimpse(seal_clean)
+```
+
+### Preparing Workshop Records for ERDDAP Matchups
+
+We order the cleaned unique space-time observations chronologically (with `slice_sample()` commented out so all unique records run by default, or easily uncommented during a live class if needed for speed).
+
+```{r subsample-workshop}
+set.seed(20270125)
+
+seal_workshop <- seal_clean |>
+  #slice_sample(n = min(350, nrow(seal_clean))) |>
+  arrange(obs_date)
+
+seal_workshop |>
+  count(sea_basin, season) |>
+  pivot_wider(names_from = season, values_from = n, values_fill = 0)
+```
+
+---
+
+# Hour 2: Pulling Remotely Sensed Sea Ice Concentration from ERDDAP (60 min)
+
+## Working with Projected Polar Satellite Grids (`nsidcG02202v5nh1day` / `v4`)
+
+Most global satellite products on ERDDAP use standard `longitude` and `latitude` axes. Polar sea ice datasets, however, use a **Polar Stereographic projection (`EPSG:3411`)** to avoid severe meridian convergence near the North Pole:
+
+- **Dataset ID:** `nsidcG02202v5nh1day` (or `nsidcG02202v4nh1day`, *NOAA/NSIDC Climate Data Record of Passive Microwave Sea Ice Concentration, Northern Hemisphere, 25 km, Daily*).
+- **Primary ERDDAP Host:** **NOAA PolarWatch** (`https://polarwatch.noaa.gov/erddap/`), with failover checks across NOAA CoastWatch nodes.
+- **Spatial Axes:** `x` and `y` in CDR v5 (or `xgrid` and `ygrid` in CDR v4), representing projection grid centers in **meters** (`25,000 m` grid resolution).
+- **Variable of Interest:** `cdr_seaice_conc` — sea ice concentration expressed as a **fraction from `0.0` to `1.0`** (`0%` to `100%` ice cover). Values outside `[0, 1]` (or `NA`) represent land masks, coastlines, or the northern satellite pole hole.
+
+## Step 2.1: Inspect Dataset Metadata with Mirror Failover
+
+```{r erddap-info}
+# Plain URL strings ONLY (no Markdown [url](url) brackets!)
+candidate_erddaps <- c(
+  "[https://polarwatch.noaa.gov/erddap/](https://polarwatch.noaa.gov/erddap/)",
+  "[https://coastwatch.pfeg.noaa.gov/erddap/](https://coastwatch.pfeg.noaa.gov/erddap/)",
+  "[https://upwell.pfeg.noaa.gov/erddap/](https://upwell.pfeg.noaa.gov/erddap/)"
+)
+
+# Check Version 5 and Version 4 of the NOAA/NSIDC Daily Northern Hemisphere CDR
+candidate_ids <- c(
+  "nsidcG02202v5nh1day",
+  "nsidcG02202v4nh1day"
+)
+
+ice_info   <- NULL
+erddap_url <- NULL
+ice_id     <- NULL
+err_log    <- character()
+
+for (u in candidate_erddaps) {
+  # Defensive strip in case a Markdown link ever sneaks into the string
+  clean_u <- sub("^\\[.*\\]\\((.*)\\)$", "\\1", trimws(u))
+
+  for (id in candidate_ids) {
+    res <- tryCatch(
+      rerddap::info(datasetid = id, url = clean_u),
+      error = function(e) {
+        err_log <<- c(err_log, paste0(clean_u, " [", id, "]: ", conditionMessage(e)))
+        NULL
+      }
+    )
+    if (!is.null(res)) {
+      ice_info   <- res
+      erddap_url <- clean_u
+      ice_id     <- id
+      message("Connected to ", ice_id, " on: ", erddap_url)
+      break
+    }
+  }
+  if (!is.null(ice_info)) break
+}
+
+# If neither v4 nor v5 matched by exact ID, search PolarWatch dynamically for G02202
+if (is.null(ice_info)) {
+  message("Exact ID lookup failed; searching PolarWatch catalog for NSIDC G02202...")
+  pw_search <- tryCatch(
+    rerddap::ed_search(query = "G02202 nh 1day", which = "griddap",
+                       url = "[https://polarwatch.noaa.gov/erddap/](https://polarwatch.noaa.gov/erddap/)"),
+    error = function(e) NULL
+  )
+  if (!is.null(pw_search) && nrow(pw_search$info) > 0) {
+    print(pw_search$info)
+    ice_id     <- pw_search$info$dataset_id[1]
+    erddap_url <- "[https://polarwatch.noaa.gov/erddap/](https://polarwatch.noaa.gov/erddap/)"
+    ice_info   <- rerddap::info(ice_id, url = erddap_url)
+    message("Connected via catalog search to ", ice_id, " on: ", erddap_url)
+  }
+}
+
+if (is.null(ice_info)) {
+  stop(
+    "Could not connect to NSIDC Sea Ice Concentration on any candidate ERDDAP server.\n",
+    "Underlying errors:\n  - ", paste(err_log, collapse = "\n  - ")
+  )
+}
+
+print(ice_info)
+```
+
+## Step 2.2: Match Daily Sea Ice Concentration to Each Bearded Seal Observation (`rxtracto`)
+
+Because NSIDC sea ice grids on PolarWatch use projected meter coordinates (`x`/`y` in v5 or `xgrid`/`ygrid` in v4) instead of `longitude` and `latitude`, we detect the exact axis names dynamically from `ice_info$alldata` and pass them to `rerddapXtracto::rxtracto()` via `xName` and `yName`, along with `xlen = 25000` and `ylen = 25000` (a 1-grid-cell / 25 km search neighborhood so coastal or fjord observations adjacent to a land-masked pixel still capture local ice concentration).
+
+We also parse the live `actual_range` attribute directly from `ice_info` so our query dates stay strictly inside the dataset's valid time coverage on ERDDAP.
+
+```{r rxtracto-matchup}
+matchup_cache_file <- "data/bearded_seal_seaice_matchup.rds"
+
+# Dynamically detect projected X and Y axis names from ERDDAP metadata ("x"/"y" in v5, "xgrid"/"ygrid" in v4)
+x_axis_name <- intersect(c("x", "xgrid"), names(ice_info$alldata))[1]
+y_axis_name <- intersect(c("y", "ygrid"), names(ice_info$alldata))[1]
+
+if (is.na(x_axis_name) || is.na(y_axis_name)) {
+  stop("Could not identify projected X/Y axes in ice_info$alldata. Found: ",
+       paste(names(ice_info$alldata), collapse = ", "))
+}
+
+message("Detected ERDDAP spatial axes: x = '", x_axis_name, "', y = '", y_axis_name, "'")
+
+if (file.exists(matchup_cache_file)) {
+  seal_ice_matched <- readRDS(matchup_cache_file)
+  message("Loaded cached OBIS + Sea Ice matchups: ", nrow(seal_ice_matched), " records.")
+} else {
+  # 1. Dynamically check the valid start & end dates on ERDDAP
+  time_df  <- ice_info$alldata$time
+  time_row <- time_df[time_df$attribute_name == "actual_range", "value"]
+  if (length(time_row) > 0 && !is.na(time_row[1])) {
+    t_bounds <- as.numeric(strsplit(as.character(time_row[1]), ",")[[1]])
+    erddap_min_date <- as.Date(as.POSIXct(t_bounds[1], origin = "1970-01-01", tz = "UTC"))
+    erddap_max_date <- as.Date(as.POSIXct(t_bounds[2], origin = "1970-01-01", tz = "UTC"))
+  } else {
+    erddap_min_date <- as.Date("1978-10-25")
+    erddap_max_date <- as.Date("2025-12-31")
+  }
+
+  # Dynamically extract X and Y meter bounds from metadata
+  x_df  <- ice_info$alldata[[x_axis_name]]
+  y_df  <- ice_info$alldata[[y_axis_name]]
+  x_val <- x_df[x_df$attribute_name == "actual_range", "value"][1]
+  y_val <- y_df[y_df$attribute_name == "actual_range", "value"][1]
+
+  x_row <- as.numeric(strsplit(as.character(x_val), ",")[[1]])
+  y_row <- as.numeric(strsplit(as.character(y_val), ",")[[1]])
+
+  seal_valid <- seal_workshop |>
+    filter(
+      !is.na(xgrid),
+      !is.na(ygrid),
+      !is.na(obs_date),
+      obs_date >= erddap_min_date,
+      obs_date <= erddap_max_date,
+      between(xgrid, min(x_row), max(x_row)),
+      between(ygrid, min(y_row), max(y_row))
+    )
+
+  message(
+    "Matching ", nrow(seal_valid), " bearded seal records across valid ERDDAP window (",
+    erddap_min_date, " to ", erddap_max_date, ")..."
+  )
+
+  # 2. Vectorized extraction in projected EPSG:3411 meter space using detected axis names
+  ice_extract <- rerddapXtracto::rxtracto(
+    dataInfo     = ice_info,
+    parameter    = "cdr_seaice_conc",
+    xcoord       = as.numeric(seal_valid$xgrid),
+    ycoord       = as.numeric(seal_valid$ygrid),
+    tcoord       = format(seal_valid$obs_date, "%Y-%m-%d"),
+    xName        = x_axis_name,
+    yName        = y_axis_name,
+    xlen         = 25000, # 25 km neighborhood (1 NSIDC grid cell)
+    ylen         = 25000,
+    progress_bar = FALSE
+  )
+
+  if (!is.list(ice_extract) && !is.data.frame(ice_extract)) {
+    stop("rxtracto() returned an unexpected message: ", paste(ice_extract, collapse = " | "))
+  }
+
+  # 3. Extract list elements directly without make.names() mangling spaces
+  nms      <- names(ice_extract)
+  mean_col <- nms[grepl("^mean", nms)][1]
+  sd_col   <- nms[grepl("^stdev", nms)][1]
+  n_col    <- nms[grepl("^n($| )", nms)][1]
+
+  seal_ice_matched <- seal_valid |>
+    mutate(
+      ice_frac = if (!is.na(mean_col)) as.numeric(ice_extract[[mean_col]]) else NA_real_,
+      ice_sd   = if (!is.na(sd_col))   as.numeric(ice_extract[[sd_col]])   else NA_real_,
+      ice_n    = if (!is.na(n_col))    as.numeric(ice_extract[[n_col]])    else NA_real_
+    ) |>
+    # Keep valid sea ice fractions [0.0, 1.0] and convert to percentage (0% - 100%)
+    filter(!is.na(ice_frac), between(ice_frac, 0, 1)) |>
+    mutate(ice_pct = ice_frac * 100)
+
+  saveRDS(seal_ice_matched, matchup_cache_file)
+  message("Cached ", nrow(seal_ice_matched), " matched bearded seal + sea ice records.")
+}
+
+seal_ice_matched |>
+  select(obs_date, sea_basin, decimalLongitude, decimalLatitude, ice_frac, ice_pct) |>
+  head(10)
+```
+
+## Step 2.3: Download a Gridded 2D Sea Ice Concentration Slice (`griddap`)
+
+To map regional sea ice structure across the Bering, Chukchi, and Beaufort Seas alongside our bearded seal observations, we project a dense perimeter around our study region into `EPSG:3411` to determine our projected meter bounding box, then download a spring sea-ice transition snapshot (`May 15`) when whelping/molting pack ice is actively retreating northward through Bering Strait.
+
+At `25 km` resolution, the entire Alaskan Arctic subset is roughly 4,000 grid cells, so `stride = 1` downloads at full native resolution in a couple of seconds.
+
+```{r griddap-slice}
+grid_cache_file <- "data/nsidc_seaice_arctic_grid.rds"
+
+# Build a dense polygon of our study domain in EPSG:4326 and project to EPSG:3411 (meters)
+domain_poly_3411 <- st_bbox(
+  c(
+    xmin = arctic_xlim[1], xmax = arctic_xlim[2],
+    ymin = arctic_ylim[1], ymax = arctic_ylim[2]
+  ),
+  crs = st_crs(4326)
+) |>
+  st_as_sfc() |>
+  st_segmentize(dfMaxLength = 50000) |>
+  st_transform(crs = 3411)
+
+bbox_3411 <- st_bbox(domain_poly_3411)
+
+# Pick a representative spring sea-ice retreat snapshot inside the dataset's valid window
+time_row <- ice_info$alldata$time[ice_info$alldata$time$attribute_name == "actual_range", "value"]
+max_yr <- year(as.Date(as.POSIXct(
+  as.numeric(strsplit(as.character(time_row[1]), ",")[[1]][2]),
+  origin = "1970-01-01", tz = "UTC"
+)))
+map_date <- sprintf("%d-05-15", min(2023, max_yr - 1))
+
+if (file.exists(grid_cache_file)) {
+  arctic_ice_grid <- readRDS(grid_cache_file)
+  message("Loaded cached gridded sea ice slice.")
+} else {
+  # Detect whether this dataset uses "x"/"y" (v5) or "xgrid"/"ygrid" (v4)
+  x_dim <- intersect(c("x", "xgrid"), names(ice_info$alldata))[1]
+  y_dim <- intersect(c("y", "ygrid"), names(ice_info$alldata))[1]
+
+  # Clamp requested bbox strictly inside ERDDAP's valid grid range so griddap doesn't error
+  x_valid <- as.numeric(strsplit(as.character(
+    ice_info$alldata[[x_dim]][ice_info$alldata[[x_dim]]$attribute_name == "actual_range", "value"][1]
+  ), ",")[[1]])
+  y_valid <- as.numeric(strsplit(as.character(
+    ice_info$alldata[[y_dim]][ice_info$alldata[[y_dim]]$attribute_name == "actual_range", "value"][1]
+  ), ",")[[1]])
+
+  x_req <- c(max(bbox_3411["xmin"], min(x_valid)), min(bbox_3411["xmax"], max(x_valid)))
+  y_req <- c(max(bbox_3411["ymin"], min(y_valid)), min(bbox_3411["ymax"], max(y_valid)))
+
+  # Build argument list dynamically with exact dimension names ("x" & "y")
+  griddap_args <- list(
+    datasetx = ice_info,
+    time     = c(map_date, map_date),
+    fields   = "cdr_seaice_conc"
+  )
+  griddap_args[[y_dim]] <- as.numeric(y_req)
+  griddap_args[[x_dim]] <- as.numeric(x_req)
+
+  ice_grid_raw <- do.call(rerddap::griddap, griddap_args)
+
+  # Rename x -> xgrid and y -> ygrid so Hour 3 geom_tile(aes(x = xgrid, y = ygrid)) works directly
+  arctic_ice_grid <- ice_grid_raw$data |>
+    as_tibble() |>
+    rename(
+      xgrid = any_of(c("x", "xgrid")),
+      ygrid = any_of(c("y", "ygrid"))
+    ) |>
+    filter(!is.na(cdr_seaice_conc), between(cdr_seaice_conc, 0, 1)) |>
+    mutate(ice_pct = cdr_seaice_conc * 100)
+
+  saveRDS(arctic_ice_grid, grid_cache_file)
+}
+
+glimpse(arctic_ice_grid)
+```
+
+---
+
+# Hour 3: Side-by-Side Polar Stereographic Maps — OBIS & Sea Ice (60 min)
+
+Mapping high-latitude ecosystems (`56°N–74°N`) in unprojected longitude/latitude severely stretches east–west distances. Instead, we render **Deliverable 1** directly in **NSIDC Polar Stereographic North (`EPSG:3411`)**, giving an accurate, distortion-free view of the Bering Strait gateway, Chukchi shelf, and Beaufort coast.
+
+## Step 3.1: Prepare the Polar Stereographic Basemap (`EPSG:3411`)
+
+```{r basemap-sf}
+# Retrieve medium-scale world country polygons (USA/Alaska, Russia, Canada) and project to EPSG:3411
+world_3411 <- rnaturalearth::ne_countries(
+  scale = "medium",
+  returnclass = "sf"
+) |>
+  st_transform(crs = 3411)
+
+# Convert matched bearded seal records to an sf layer in EPSG:3411
+seal_sf_3411 <- seal_ice_matched |>
+  st_as_sf(coords = c("decimalLongitude", "decimalLatitude"), crs = 4326) |>
+  st_transform(crs = 3411)
+
+# Shared Arctic cartographic theme
+theme_arctic_map <- function() {
+  theme_minimal(base_size = 11) +
+    theme(
+      panel.background = element_rect(fill = "#0b2545", color = NA),
+      panel.grid.major = element_line(color = "#3a5a78", linewidth = 0.3, linetype = "dotted"),
+      panel.border     = element_rect(color = "grey25", fill = NA, linewidth = 0.6),
+      plot.title       = element_text(face = "bold", size = 12),
+      plot.subtitle    = element_text(color = "grey30", size = 9.5),
+      legend.position  = "bottom",
+      legend.key.width = unit(1.4, "cm")
+    )
+}
+```
+
+## Step 3.2: Build Panel A (OBIS Bearded Seal Occurrences) & Panel B (NSIDC Sea Ice)
+
+```{r side-by-side-maps, fig.width=13, fig.height=6.5, dpi=300}
+# Map window limits in EPSG:3411 meters
+xlim_3411 <- c(bbox_3411["xmin"], bbox_3411["xmax"])
+ylim_3411 <- c(bbox_3411["ymin"], bbox_3411["ymax"])
+
+# Panel A: OBIS Bearded Seal (Erignathus barbatus) occurrences colored by season
+p_seal <- ggplot() +
+  geom_sf(
+    data = world_3411,
+    fill = "#d9d4c7",
+    color = "grey35",
+    linewidth = 0.3
+  ) +
+  geom_sf(
+    data = seal_sf_3411,
+    aes(color = season),
+    size = 2.0,
+    alpha = 0.85
+  ) +
+  coord_sf(
+    crs    = st_crs(3411),
+    xlim   = xlim_3411,
+    ylim   = ylim_3411,
+    expand = FALSE
+  ) +
+  scale_color_viridis_d(
+    option = "plasma",
+    begin  = 0.15,
+    end    = 0.92,
+    name   = "Observation Season"
+  ) +
+  labs(
+    title = "A. OBIS Occurrences: Bearded Seal (Erignathus barbatus)",
+    subtitle = paste0(
+      "WoRMS AphiaID: ", seal_aphia_id, " | n = ", nrow(seal_ice_matched), " matched records"
+    ),
+    x = NULL,
+    y = NULL
+  ) +
+  theme_arctic_map() +
+  guides(color = guide_legend(override.aes = list(size = 3.2, alpha = 1)))
+
+# Panel B: NOAA/NSIDC Passive Microwave Sea Ice Concentration (25 km Polar Stereographic grid)
+p_seaice <- ggplot() +
+  # Use geom_tile with 25,000 m cell dimensions on the native EPSG:3411 grid
+  geom_tile(
+    data   = arctic_ice_grid,
+    aes(x = xgrid, y = ygrid, fill = ice_pct),
+    width  = 25000,
+    height = 25000
+  ) +
+  geom_sf(
+    data = world_3411,
+    fill = "#d9d4c7",
+    color = "grey35",
+    linewidth = 0.3
+  ) +
+  coord_sf(
+    crs    = st_crs(3411),
+    xlim   = xlim_3411,
+    ylim   = ylim_3411,
+    expand = FALSE
+  ) +
+  scale_fill_gradientn(
+    colors = c("#0b2545", "#1d5b8c", "#4ea8de", "#a9d6e5", "#f8f9fa"),
+    limits = c(0, 100),
+    name   = "Sea Ice Concentration (%)"
+  ) +
+  labs(
+    title = "B. NOAA/NSIDC Passive Microwave Sea Ice Concentration",
+    subtitle = paste0("NSIDC CDR (", ice_id, ", 25 km EPSG:3411) | Snapshot: ", map_date),
+    x = NULL,
+    y = NULL
+  ) +
+  theme_arctic_map()
+
+# Compose side-by-side Polar Stereographic figure with patchwork
+combined_arctic_maps <- (p_seal + p_seaice) +
+  plot_layout(ncol = 2) +
+  plot_annotation(
+    title = "Integrating Arctic Biodiversity (OBIS) & Satellite Sea Ice (ERDDAP) in Alaskan Waters",
+    caption = "Data sources: OBIS (robis) & NOAA/NSIDC Sea Ice Concentration CDR via NOAA PolarWatch ERDDAP",
+    theme = theme(
+      plot.title   = element_text(face = "bold", size = 14),
+      plot.caption = element_text(color = "grey40", size = 9)
+    )
+  )
+
+combined_arctic_maps
+
+ggsave(
+  filename = "data/fig1_bearded_seal_obis_seaice_side_by_side.png",
+  plot     = combined_arctic_maps,
+  width    = 13,
+  height   = 6.5,
+  dpi      = 300
+)
+```
+
+---
+
+# Hour 4: Sea Ice Habitat Occupancy & Kernel Density Plots (60 min)
+
+With daily satellite sea ice concentration (`0%–100%`) matched to each bearded seal record, we can evaluate how detections partition across **open water (`<15%` ice)**, **drifting broken pack and marginal ice zones (`15%–80%` ice)**—where bearded seals favor leads and small floes over shallow benthic feeding grounds—and **heavy consolidated pack ice (`>80%` ice)**.
+
+## Step 4.1: Summarize Bearded Seal Occupancy Across Sea Ice Regimes
+
+```{r seaice-summary}
+# Overall sea ice concentration summary statistics
+overall_ice_stats <- seal_ice_matched |>
+  summarise(
+    n_obs       = n(),
+    mean_ice    = round(mean(ice_pct, na.rm = TRUE), 1),
+    sd_ice      = round(sd(ice_pct, na.rm = TRUE), 1),
+    median_ice  = round(median(ice_pct, na.rm = TRUE), 1),
+    q25_ice     = round(quantile(ice_pct, 0.25, na.rm = TRUE), 1),
+    q75_ice     = round(quantile(ice_pct, 0.75, na.rm = TRUE), 1),
+    pct_in_ice  = round(mean(ice_pct >= 15, na.rm = TRUE) * 100, 1) # >=15% standard sea-ice edge threshold
+  )
+
+print(overall_ice_stats)
+
+# Breakdown by seasonal ice regime (Advance/Maximum vs. Retreat/Minimum)
+seasonal_ice_stats <- seal_ice_matched |>
+  group_by(ice_regime) |>
+  summarise(
+    n_obs      = n(),
+    mean_ice   = round(mean(ice_pct), 1),
+    median_ice = round(median(ice_pct), 1),
+    iqr_ice    = round(IQR(ice_pct), 1),
+    pct_gt_15  = round(mean(ice_pct >= 15) * 100, 1),
+    .groups    = "drop"
+  )
+
+print(seasonal_ice_stats)
+```
+
+## Step 4.2: Kernel Density Plot of Bearded Seal Occurrences Across Sea Ice Concentration
+
+Below we produce **Deliverable 2**:
+1. **Top Panel:** Overall kernel density of bearded seal occurrences across `0%–100%` sea ice concentration, highlighting the standard **15% sea-ice extent threshold** and **15%–80% broken pack / marginal ice zone (MIZ)** foraging and haulout window.
+2. **Bottom Panel:** Seasonal comparison contrasting **Ice Advance & Maximum (Dec–May)** against **Ice Retreat & Minimum (Jun–Nov)**, illustrating seasonal shifts between winter/spring pack-ice occupancy and summer/fall ice-edge or open-water foraging.
+
+```{r seaice-density-plot, fig.width=10, fig.height=7, dpi=300}
+mean_ice <- overall_ice_stats$mean_ice
+med_ice  <- overall_ice_stats$median_ice
+
+# Top Panel: Overall Kernel Density of Bearded Seal Occurrences across Sea Ice Concentration
+p_ice_density_all <- ggplot(seal_ice_matched, aes(x = ice_pct)) +
+  # Highlight the 15% - 80% Marginal Ice Zone / broken pack ice habitat window
+  annotate(
+    "rect",
+    xmin = 15, xmax = 80,
+    ymin = -Inf, ymax = Inf,
+    fill = "#4ea8de", alpha = 0.14
+  ) +
+  annotate(
+    "text",
+    x = 47.5, y = Inf, vjust = 1.6,
+    label = "Marginal / Broken Pack Ice Zone (15%–80%)",
+    size = 3.2, fontface = "italic", color = "#1d5b8c"
+  ) +
+  # Bounded kernel density curve across [0, 100]%
+  geom_density(
+    fill      = "#003087",
+    color     = "#003087",
+    alpha     = 0.35,
+    linewidth = 1.0,
+    bounds    = c(0, 100),
+    adjust    = 1.05
+  ) +
+  geom_rug(alpha = 0.35, color = "#003087", length = unit(0.04, "npc")) +
+  # Standard 15% satellite sea-ice edge threshold
+  geom_vline(
+    xintercept = 15,
+    linetype   = "dotted",
+    color      = "#1d5b8c",
+    linewidth  = 0.8
+  ) +
+  # Mean matched sea ice concentration line
+  geom_vline(
+    xintercept = mean_ice,
+    linetype   = "dashed",
+    color      = "#d95f02",
+    linewidth  = 0.9
+  ) +
+  annotate(
+    "label",
+    x     = mean_ice,
+    y     = Inf,
+    vjust = 3.1,
+    label = sprintf("Mean: %.1f%% | Median: %.1f%%", mean_ice, med_ice),
+    size  = 3.2,
+    fontface = "bold",
+    color = "#d95f02",
+    fill  = "white"
+  ) +
+  scale_x_continuous(
+    limits = c(0, 100),
+    breaks = seq(0, 100, by = 10),
+    labels = function(x) paste0(x, "%")
+  ) +
+  labs(
+    title = "Sea Ice Concentration Distribution of Bearded Seal (Erignathus barbatus) Occurrences",
+    subtitle = paste0("Matched daily NOAA/NSIDC Sea Ice Concentration CDR (", ice_id, ") at OBIS locations & dates"),
+    x = NULL,
+    y = "Occurrence Density"
+  ) +
+  theme_minimal(base_size = 11.5) +
+  theme(
+    plot.title       = element_text(face = "bold", size = 13),
+    plot.subtitle    = element_text(color = "grey30", size = 10),
+    panel.grid.minor = element_blank()
+  )
+
+# Bottom Panel: Seasonal Regime Density Breakdown (Dec-May vs. Jun-Nov)
+p_ice_density_season <- ggplot(
+  seal_ice_matched,
+  aes(x = ice_pct, fill = ice_regime, color = ice_regime)
+) +
+  geom_density(
+    alpha     = 0.35,
+    linewidth = 0.95,
+    bounds    = c(0, 100),
+    adjust    = 1.05
+  ) +
+  geom_rug(alpha = 0.4, length = unit(0.04, "npc")) +
+  scale_fill_manual(
+    values = c(
+      "Ice Advance & Maximum (Dec–May)" = "#0072B2",
+      "Ice Retreat & Minimum (Jun–Nov)" = "#E69F00"
+    ),
+    name = "Seasonal Sea-Ice Regime"
+  ) +
+  scale_color_manual(
+    values = c(
+      "Ice Advance & Maximum (Dec–May)" = "#0072B2",
+      "Ice Retreat & Minimum (Jun–Nov)" = "#E69F00"
+    ),
+    name = "Seasonal Sea-Ice Regime"
+  ) +
+  scale_x_continuous(
+    limits = c(0, 100),
+    breaks = seq(0, 100, by = 10),
+    labels = function(x) paste0(x, "%")
+  ) +
+  labs(
+    subtitle = "Seasonal shift between winter/spring pack-ice occupancy and summer/fall ice retreat & open-water foraging",
+    x = "Matched Daily Sea Ice Concentration (%)",
+    y = "Occurrence Density"
+  ) +
+  theme_minimal(base_size = 11.5) +
+  theme(
+    plot.subtitle    = element_text(color = "grey30", size = 10),
+    legend.position  = "bottom",
+    panel.grid.minor = element_blank()
+  )
+
+# Stack overall and seasonal density curves with patchwork
+seal_ice_density_fig <- (p_ice_density_all / p_ice_density_season) +
+  plot_layout(heights = c(1.15, 1))
+
+seal_ice_density_fig
+
+ggsave(
+  filename = "data/fig2_bearded_seal_seaice_density.png",
+  plot     = seal_ice_density_fig,
+  width    = 10,
+  height   = 7,
+  dpi      = 300
+)
+```
+
+---
+
+## Coding Challenge & Stretch Exercises (Final 20 Minutes)
+
+1. **Interspecific Ice-Niche Comparison:** Load your cached `data/walrus_seaice_matchup.rds` alongside `data/bearded_seal_seaice_matchup.rds` (or query **Ringed seal (*Pusa hispida*)**, which maintains breathing holes in landfast and consolidated pack ice `>80%`) and overlay their sea ice density curves on a single plot!
+2. **Decadal Sea Ice Loss Comparison:** Split `seal_ice_matched` into an early satellite era (`1979–2000`) and a recent Arctic amplification era (`2005–present`) during spring/summer (`Apr–Aug`) to test whether modern bearded seal detections occur at lower sea ice concentrations or higher latitudes.
+3. **Compare Northern Bering vs. Chukchi/Beaufort Basins:** Swap `fill = ice_regime` for `fill = sea_basin` in the bottom density plot to compare ice concentrations occupied in the seasonal Bering Sea pack versus the higher-latitude Chukchi and Beaufort shelves.
+
+## Reproducibility & Session Info
+
+```{r session-info}
+sessionInfo()
+```
+
