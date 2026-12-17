@@ -49,7 +49,9 @@ website:
       NOAA AOML / NGI • NOAA PMEL / CICOES
     right: |
       [Improve this page](https://github.com/marinednadude/amss-2027-obis-erddap-workshop) • [Code of Conduct](code-of-conduct.qmd)
-
+execute:
+  freeze: auto
+  
 format:
   html:
     theme:
