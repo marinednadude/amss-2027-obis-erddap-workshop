@@ -1,5 +1,5 @@
 ---
-title: "Integrating Marine Biodiversity (OBIS) & Satellite Ocean Data (ERDDAP)"
+title: "Integrating Marine Biodiversity (OBIS), eDNA (ODE), & Satellite Ocean Data (ERDDAP)"
 subtitle: "Alaska Marine Science Symposium (AMSS) 2027 Hands-On Code Workshop"
 ---
 
@@ -11,16 +11,20 @@ subtitle: "Alaska Marine Science Symposium (AMSS) 2027 Hands-On Code Workshop"
 
 ## Workshop Overview
 
-Marine biodiversity observations become far more actionable when paired with physical oceanographic and cryospheric context. In this hands-on coding workshop, participants will learn reproducible **R `tidyverse`** and **Python** workflows to retrieve species occurrence records from the **Ocean Biodiversity Information System (OBIS)** and combine them with remotely sensed **Multi-scale Ultra-high Resolution (MUR) Sea Surface Temperature (SST)** and **NOAA/NSIDC Passive Microwave Sea Ice Concentration** hosted on **NOAA CoastWatch & PolarWatch ERDDAP**.
+Marine biodiversity and environmental DNA (eDNA) observations become far more actionable when paired with global biogeographic baselines and physical oceanographic or cryospheric context. In this hands-on coding workshop, participants will learn reproducible **R `tidyverse`** and **Python** workflows to:
 
-## Workshop Vignettes (Explore via the Top Navigation Tabs)
+1. Retrieve species occurrence records from the **Ocean Biodiversity Information System (OBIS)** and combine them with remotely sensed **Multi-scale Ultra-high Resolution (MUR) Sea Surface Temperature (SST)** and **NOAA/NSIDC Passive Microwave Sea Ice Concentration** hosted on **NOAA CoastWatch & PolarWatch ERDDAP**.
+2. Validate **Ocean DNA Explorer (ODE)** metabarcoding species calls against independent **OBIS** spatial and bathymetric distributions while avoiding circular validation from DNA-derived records.
 
-| Tab / Vignette | Focal Species | Satellite Product (ERDDAP) | Language |
+## Workshop Tutorials (Available Under the **Tutorials** Dropdown Menu)
+
+| Vignette | Focal Taxon / Project | Data Sources | Language |
 | :--- | :--- | :--- | :--- |
-| **[Pacific Cod (R)](tutorial/pacific-cod-obis-sst.qmd)** | Pacific cod (*Gadus macrocephalus*) | JPL MUR SST (`jplMURSST41`, 0.01°) | R (`tidyverse`, `robis`, `rerddapXtracto`) |
-| **[Pacific Cod (Python)](tutorial/pacific-cod-obis-sst-python.qmd)** | Pacific cod (*Gadus macrocephalus*) | JPL MUR SST (`jplMURSST41`, 0.01°) | Python (`pyobis`, `erddapy`, `xarray`, `cartopy`) |
-| **[Walrus Sea Ice (R)](tutorial/walrus-obis-sea-ice.qmd)** | Walrus (*Odobenus rosmarus*) | NSIDC Sea Ice CDR (`nsidcG02202v5nh1day`, 25 km `EPSG:3411`) | R (`tidyverse`, `sf`, `rerddapXtracto`) |
-| **[Bearded Seal Sea Ice (R)](tutorial/bearded-seal-obis-sea-ice.qmd)** | Bearded seal (*Erignathus barbatus*) | NSIDC Sea Ice CDR (`nsidcG02202v5nh1day`, 25 km `EPSG:3411`) | R (`tidyverse`, `sf`, `rerddapXtracto`) |
+| **[Pacific Cod + MUR SST (R)](tutorial/pacific-cod-obis-sst.qmd)** | Pacific cod (*Gadus macrocephalus*) | OBIS + JPL MUR SST (`jplMURSST41`, 0.01°) | R (`tidyverse`, `robis`, `rerddapXtracto`) |
+| **[Pacific Cod + MUR SST (Python)](tutorial/pacific-cod-obis-sst-python.qmd)** | Pacific cod (*Gadus macrocephalus*) | OBIS + JPL MUR SST (`jplMURSST41`, 0.01°) | Python (`pyobis`, `erddapy`, `xarray`, `cartopy`) |
+| **[Walrus + Sea Ice Concentration (R)](tutorial/walrus-obis-sea-ice.qmd)** | Walrus (*Odobenus rosmarus*) | OBIS + NSIDC Sea Ice CDR (`nsidcG02202v5nh1day`, 25 km `EPSG:3411`) | R (`tidyverse`, `sf`, `rerddapXtracto`) |
+| **[Bearded Seal + Sea Ice Concentration (R)](tutorial/bearded-seal-obis-sea-ice.qmd)** | Bearded seal (*Erignathus barbatus*) | OBIS + NSIDC Sea Ice CDR (`nsidcG02202v5nh1day`, 25 km `EPSG:3411`) | R (`tidyverse`, `sf`, `rerddapXtracto`) |
+| **[ODE eDNA Calls vs. OBIS Distributions (Python)](tutorial/ode-obis-edna-distribution.ipynb)** | Barreleye (*Macropinna microstoma*) in `noaa-oer-okeanos` | Ocean DNA Explorer (ODE) REST API + OBIS v3 REST API | Python (`requests`, `pandas`, `scipy`, `folium`, Colab-ready) |
 
 ## Organizers & Instructors
 
@@ -32,9 +36,9 @@ Marine biodiversity observations become far more actionable when paired with phy
 
 ## Learning Objectives
 
-1. **Query OBIS Marine Biodiversity Data:** Access both cloud-native H3-gridded GeoParquet biodiversity summaries (`iobis/speciesgrids`) on AWS S3 and point-level timestamped occurrence records via OBIS REST APIs (`robis` & `pyobis`).
+1. **Query OBIS & Ocean DNA Explorer (ODE) Marine Biodiversity Data:** Access cloud-native H3-gridded GeoParquet biodiversity summaries (`iobis/speciesgrids`) on AWS S3, point-level OBIS REST API occurrences (`robis`, `pyobis`, `api.obis.org/v3`), and nested eDNA metabarcoding detections via the ODE REST API (`oceandnaexplorer.org/api`).
 2. **Navigate ERDDAP Satellite Products:** Discover dataset metadata and extract both geographic (`0.01°` JPL MUR SST) and Polar Stereographic (`25 km EPSG:3411` NSIDC Sea Ice Concentration) fields and point matchups.
-3. **Harmonize Space-Time Datasets:** Perform WoRMS taxonomic validation, coordinate projection, date QA/QC, and environmental niche summaries.
-4. **Build Publication-Quality Visualizations:** Construct side-by-side occurrence and satellite environmental maps alongside thermal and sea-ice habitat kernel density curves.
+3. **Evaluate Biogeographic & Environmental Plausibility:** Perform WoRMS taxonomic validation, exclude circular `DNADerivedData` records when testing eDNA detections against OBIS baselines, run permutation null models (`cKDTree` great-circle distances & depth envelopes), and summarize thermal/cryospheric niches.
+4. **Build Interactive & Publication-Quality Visualizations:** Construct side-by-side occurrence and satellite environmental maps, interactive `folium` layer maps, and thermal/sea-ice kernel density curves.
 
-👉 **Head over to the [Participant Guide](participant-guide.qmd) to set up your R or Python environment before arriving at AMSS!**
+👉 **Head over to the [Participant Guide](participant-guide.qmd) to set up your R, Python, or Google Colab environment before arriving at AMSS!**

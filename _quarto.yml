@@ -9,6 +9,7 @@ project:
     - tutorial/pacific-cod-obis-sst-python.qmd
     - tutorial/walrus-obis-sea-ice.qmd
     - tutorial/bearded-seal-obis-sea-ice.qmd
+    - tutorial/ode-obis-edna-distribution.ipynb
 
 execute:
   freeze: auto
@@ -30,14 +31,23 @@ website:
         href: index.qmd
       - text: "Participant Guide"
         href: participant-guide.qmd
-      - text: "Pacific Cod (R)"
-        href: tutorial/pacific-cod-obis-sst.qmd
-      - text: "Pacific Cod (Python)"
-        href: tutorial/pacific-cod-obis-sst-python.qmd
-      - text: "Walrus Sea Ice (R)"
-        href: tutorial/walrus-obis-sea-ice.qmd
-      - text: "Bearded Seal Sea Ice (R)"
-        href: tutorial/bearded-seal-obis-sea-ice.qmd
+      - text: "Tutorials"
+        menu:
+          - text: "Oceanographic SST & OBIS"
+          - text: "Pacific Cod + MUR SST (R)"
+            href: tutorial/pacific-cod-obis-sst.qmd
+          - text: "Pacific Cod + MUR SST (Python)"
+            href: tutorial/pacific-cod-obis-sst-python.qmd
+          - text: "---"
+          - text: "Arctic Sea Ice & OBIS"
+          - text: "Walrus + Sea Ice Concentration (R)"
+            href: tutorial/walrus-obis-sea-ice.qmd
+          - text: "Bearded Seal + Sea Ice Concentration (R)"
+            href: tutorial/bearded-seal-obis-sea-ice.qmd
+          - text: "---"
+          - text: "eDNA Biogeographic Validation"
+          - text: "ODE eDNA Calls vs. OBIS Distributions (Python)"
+            href: tutorial/ode-obis-edna-distribution.ipynb
       - text: "Code of Conduct"
         href: code-of-conduct.qmd
     right:
@@ -53,14 +63,17 @@ website:
         contents:
           - index.qmd
           - participant-guide.qmd
-      - section: "SST Vignettes (R & Python)"
+      - section: "SST Tutorials (R & Python)"
         contents:
           - tutorial/pacific-cod-obis-sst.qmd
           - tutorial/pacific-cod-obis-sst-python.qmd
-      - section: "Sea Ice Vignettes (R)"
+      - section: "Sea Ice Tutorials (R)"
         contents:
           - tutorial/walrus-obis-sea-ice.qmd
           - tutorial/bearded-seal-obis-sea-ice.qmd
+      - section: "eDNA + OBIS Tutorial (Python)"
+        contents:
+          - tutorial/ode-obis-edna-distribution.ipynb
       - section: "Community"
         contents:
           - code-of-conduct.qmd
