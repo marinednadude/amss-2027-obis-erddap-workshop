@@ -16,7 +16,7 @@ execute:
 
 website:
   title: "AMSS 2027: OBIS + ERDDAP Workshop"
-  repo-url: https://github.com/YOUR-ORG/amss-2027-obis-erddap-workshop
+  repo-url: https://github.com/marinednadude/amss-2027-obis-erddap-workshop
   repo-actions: [edit, issue]
   bread-crumbs: true
   page-navigation: true
@@ -30,13 +30,19 @@ website:
         href: index.qmd
       - text: "Participant Guide"
         href: participant-guide.qmd
-      - text: "R Tidyverse Vignette"
+      - text: "Pacific Cod (R)"
         href: tutorial/pacific-cod-obis-sst.qmd
+      - text: "Pacific Cod (Python)"
+        href: tutorial/pacific-cod-obis-sst-python.qmd
+      - text: "Walrus Sea Ice (R)"
+        href: tutorial/walrus-obis-sea-ice.qmd
+      - text: "Bearded Seal Sea Ice (R)"
+        href: tutorial/bearded-seal-obis-sea-ice.qmd
       - text: "Code of Conduct"
         href: code-of-conduct.qmd
     right:
       - icon: github
-        href: https://github.com/YOUR-ORG/amss-2027-obis-erddap-workshop
+        href: https://github.com/marinednadude/amss-2027-obis-erddap-workshop
         aria-label: GitHub Repository
 
   sidebar:
@@ -47,9 +53,14 @@ website:
         contents:
           - index.qmd
           - participant-guide.qmd
-      - section: "4-Hour Code Training"
+      - section: "SST Vignettes (R & Python)"
         contents:
           - tutorial/pacific-cod-obis-sst.qmd
+          - tutorial/pacific-cod-obis-sst-python.qmd
+      - section: "Sea Ice Vignettes (R)"
+        contents:
+          - tutorial/walrus-obis-sea-ice.qmd
+          - tutorial/bearded-seal-obis-sea-ice.qmd
       - section: "Community"
         contents:
           - code-of-conduct.qmd
@@ -60,7 +71,7 @@ website:
       Hosted at the **Alaska Marine Science Symposium (AMSS)** | Jan 25, 2027  
       NOAA AOML / NGI • NOAA PMEL / CICOES
     right: |
-      [Improve this page](https://github.com/YOUR-ORG/amss-2027-obis-erddap-workshop) • [Code of Conduct](code-of-conduct.qmd)
+      [Improve this page](https://github.com/marinednadude/amss-2027-obis-erddap-workshop) • [Code of Conduct](code-of-conduct.qmd)
 
 format:
   html:
