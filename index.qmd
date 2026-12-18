@@ -11,20 +11,20 @@ subtitle: "Alaska Marine Science Symposium (AMSS) 2027 Hands-On Code Workshop"
 
 ## Workshop Overview
 
-Marine biodiversity and environmental DNA (eDNA) observations become far more actionable when paired with global biogeographic baselines and physical oceanographic or cryospheric context. In this hands-on coding workshop, participants will learn reproducible **R `tidyverse`** and **Python** workflows to:
+Marine biodiversity and environmental DNA (eDNA) observations become far more actionable when paired with global biogeographic baselines and physical oceanographic or cryospheric context. In this hands-on coding workshop, participants learn reproducible **R `tidyverse`** and **zero-install Google Colab Python** workflows to:
 
 1. Retrieve species occurrence records from the **Ocean Biodiversity Information System (OBIS)** and combine them with remotely sensed **Multi-scale Ultra-high Resolution (MUR) Sea Surface Temperature (SST)** and **NOAA/NSIDC Passive Microwave Sea Ice Concentration** hosted on **NOAA CoastWatch & PolarWatch ERDDAP**.
 2. Validate **Ocean DNA Explorer (ODE)** metabarcoding species calls against independent **OBIS** spatial and bathymetric distributions while avoiding circular validation from DNA-derived records.
 
 ## Workshop Tutorials (Available Under the **Tutorials** Dropdown Menu)
 
-| Vignette | Focal Taxon / Project | Data Sources | Language |
+| Vignette | Focal Taxon / Project | Data Sources | Language / Platform |
 | :--- | :--- | :--- | :--- |
 | **[Pacific Cod + MUR SST (R)](tutorial/pacific-cod-obis-sst.qmd)** | Pacific cod (*Gadus macrocephalus*) | OBIS + JPL MUR SST (`jplMURSST41`, 0.01°) | R (`tidyverse`, `robis`, `rerddapXtracto`) |
-| **[Pacific Cod + MUR SST (Python)](tutorial/pacific-cod-obis-sst-python.qmd)** | Pacific cod (*Gadus macrocephalus*) | OBIS + JPL MUR SST (`jplMURSST41`, 0.01°) | Python (`pyobis`, `erddapy`, `xarray`, `cartopy`) |
+| **[Pacific Cod + MUR SST (Python / Colab)](tutorial/pacific-cod-obis-sst-python.ipynb)** | Pacific cod (*Gadus macrocephalus*) | OBIS v3 REST API + JPL MUR SST (`jplMURSST41`, 0.01°) | Python (`requests`, `pandas`, `scipy`, `folium`, Google Colab) |
 | **[Walrus + Sea Ice Concentration (R)](tutorial/walrus-obis-sea-ice.qmd)** | Walrus (*Odobenus rosmarus*) | OBIS + NSIDC Sea Ice CDR (`nsidcG02202v5nh1day`, 25 km `EPSG:3411`) | R (`tidyverse`, `sf`, `rerddapXtracto`) |
 | **[Bearded Seal + Sea Ice Concentration (R)](tutorial/bearded-seal-obis-sea-ice.qmd)** | Bearded seal (*Erignathus barbatus*) | OBIS + NSIDC Sea Ice CDR (`nsidcG02202v5nh1day`, 25 km `EPSG:3411`) | R (`tidyverse`, `sf`, `rerddapXtracto`) |
-| **[ODE eDNA Calls vs. OBIS Distributions (Python)](tutorial/ode-obis-edna-distribution.ipynb)** | Barreleye (*Macropinna microstoma*) in `noaa-oer-okeanos` | Ocean DNA Explorer (ODE) REST API + OBIS v3 REST API | Python (`requests`, `pandas`, `scipy`, `folium`, Colab-ready) |
+| **[ODE eDNA Calls vs. OBIS Distributions (Python / Colab)](tutorial/ode-obis-edna-distribution.ipynb)** | Barreleye (*Macropinna microstoma*) in `noaa-oer-okeanos` | Ocean DNA Explorer (ODE) REST API + OBIS v3 REST API | Python (`requests`, `pandas`, `scipy`, `folium`, Google Colab) |
 
 ## Organizers & Instructors
 
@@ -36,9 +36,9 @@ Marine biodiversity and environmental DNA (eDNA) observations become far more ac
 
 ## Learning Objectives
 
-1. **Query OBIS & Ocean DNA Explorer (ODE) Marine Biodiversity Data:** Access cloud-native H3-gridded GeoParquet biodiversity summaries (`iobis/speciesgrids`) on AWS S3, point-level OBIS REST API occurrences (`robis`, `pyobis`, `api.obis.org/v3`), and nested eDNA metabarcoding detections via the ODE REST API (`oceandnaexplorer.org/api`).
-2. **Navigate ERDDAP Satellite Products:** Discover dataset metadata and extract both geographic (`0.01°` JPL MUR SST) and Polar Stereographic (`25 km EPSG:3411` NSIDC Sea Ice Concentration) fields and point matchups.
-3. **Evaluate Biogeographic & Environmental Plausibility:** Perform WoRMS taxonomic validation, exclude circular `DNADerivedData` records when testing eDNA detections against OBIS baselines, run permutation null models (`cKDTree` great-circle distances & depth envelopes), and summarize thermal/cryospheric niches.
+1. **Query OBIS & Ocean DNA Explorer (ODE) Marine Biodiversity Data:** Access cloud-native H3-gridded GeoParquet biodiversity summaries (`iobis/speciesgrids`) on AWS S3, point-level OBIS REST API occurrences (`robis` & `api.obis.org/v3`), and nested eDNA metabarcoding detections via the ODE REST API (`oceandnaexplorer.org/api`).
+2. **Navigate ERDDAP Satellite Products:** Discover dataset metadata and extract both geographic (`0.01°` JPL MUR SST) and Polar Stereographic (`25 km EPSG:3411` NSIDC Sea Ice Concentration) fields and fast server-side bilinear point matchups.
+3. **Evaluate Biogeographic & Environmental Plausibility:** Perform WoRMS taxonomic validation, exclude circular `DNADerivedData` records when testing eDNA detections against OBIS baselines, run permutation null models, and summarize thermal/cryospheric niches.
 4. **Build Interactive & Publication-Quality Visualizations:** Construct side-by-side occurrence and satellite environmental maps, interactive `folium` layer maps, and thermal/sea-ice kernel density curves.
 
-👉 **Head over to the [Participant Guide](participant-guide.qmd) to set up your R, Python, or Google Colab environment before arriving at AMSS!**
+👉 **Head over to the [Participant Guide](participant-guide.qmd) to set up your RStudio or zero-install Google Colab environment before arriving at AMSS!**

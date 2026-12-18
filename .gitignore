@@ -6,7 +6,3 @@ _site/
 .DS_Store
 __pycache__/
 .ipynb_checkpoints/
-
-# Files written when the ODE notebook is run locally
-tutorial/outputs/
-tutorial/ode_obis_*.zip

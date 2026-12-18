@@ -3,7 +3,7 @@ title: "Participant Guide"
 subtitle: "Everything you need before, during, and after the AMSS 2027 Workshop"
 ---
 
-Welcome to the **AMSS 2027 OBIS + ODE + ERDDAP Workshop**! This guide covers event logistics, pre-workshop software installation for **R, local Python, and zero-install Google Colab tracks**, the session agenda, and where to get help so we can spend our time together writing code rather than troubleshooting installs on conference Wi-Fi.
+Welcome to the **AMSS 2027 OBIS + ODE + ERDDAP Workshop**! This guide covers event logistics, pre-workshop software installation for **R and zero-install Google Colab Python tracks**, the session agenda, and where to get help so we can spend our time together writing code rather than troubleshooting installs on conference Wi-Fi.
 
 ## Logistics at a Glance
 
@@ -12,7 +12,7 @@ Welcome to the **AMSS 2027 OBIS + ODE + ERDDAP Workshop**! This guide covers eve
 * **Live Session Time:** 9:00 AM – 12:00 PM AKST *(3-hour in-person workshop; full self-paced & extended multi-species curriculum provided under the **Tutorials** dropdown menu)*
 * **Hosts:**
   * **Luke Thompson** (NOAA AOML / NGI)
-  * **Sean McAllister** (NOAA PMEL / NGI / CICOES)
+  * **Sean McAllister** (NOAA PMEL / CICOES)
   * **Zack Gold** (NOAA PMEL)
 * **GitHub Repository:** <https://github.com/marinednadude/amss-2027-obis-erddap-workshop>
 
@@ -22,7 +22,8 @@ Welcome to the **AMSS 2027 OBIS + ODE + ERDDAP Workshop**! This guide covers eve
 
 ::: {.callout-important}
 ### Complete Before Monday, January 25, 2027
-Conference Wi-Fi can bottleneck large spatial package downloads (`sf`, `arrow`, `cartopy`, `xarray`). Please complete the setup for your preferred track prior to 9:00 AM on Monday. Note that the **ODE eDNA vs. OBIS Distributions (Python)** tutorial can also be launched directly in **Google Colab** with zero local installation!
+* **Python Track Participants:** **Zero local installation is required!** Both Python vignettes (**Pacific Cod + MUR SST** and **ODE eDNA Calls vs. OBIS Distributions**) run directly in **Google Colab** using pre-installed standard libraries (`requests`, `pandas`, `numpy`, `scipy`, `matplotlib`, and `folium`). You only need a Google account.
+* **R Track Participants:** Conference Wi-Fi can bottleneck large spatial package downloads (`sf`, `arrow`). Please complete the R setup below prior to 9:00 AM on Monday.
 :::
 
 ### Track A: R `tidyverse` Setup (OBIS + ERDDAP SST & Sea Ice Vignettes)
@@ -63,17 +64,15 @@ if (length(new_pkgs) > 0) {
 
 ---
 
-### Track B: Python & Google Colab Setup (ODE + OBIS eDNA & ERDDAP Python Vignettes)
+### Track B: Python Setup (Google Colab — Zero Install, or Optional Local Conda)
 
-* **Zero-Install Option (Google Colab):** The **[ODE eDNA Calls vs. OBIS Distributions (Python)](tutorial/ode-obis-edna-distribution.ipynb)** vignette uses `requests`, `pandas`, `numpy`, `scipy`, `matplotlib`, and `folium`—all pre-installed on Google Colab. Click the **Open in Colab** badge at the top of that tutorial to run interactively in your browser.
-* **Local Conda / Mamba Environment (Both Python Vignettes):** To run both the **ODE + OBIS eDNA** notebook and the **Pacific Cod + MUR SST (Python)** vignette locally:
+1. **Recommended — Google Colab (Zero Install):**
+   Both **[Pacific Cod + MUR SST (Python / Colab)](tutorial/pacific-cod-obis-sst-python.ipynb)** and **[ODE eDNA Calls vs. OBIS Distributions (Python / Colab)](tutorial/ode-obis-edna-distribution.ipynb)** have an **Open in Colab** badge at the top of the page. Click the badge to launch an isolated cloud VM with `requests`, `pandas`, `numpy`, `scipy`, `matplotlib`, and `folium` ready to run!
+2. **Optional — Local JupyterLab / Conda Environment:**
+   Because both Python notebooks communicate directly with the OBIS v3 and NOAA ERDDAP REST APIs (no compiled `cartopy` or `gdal` required), a lightweight single-line Conda environment installs in seconds:
 
 ```bash
-conda create -n amss-obis-erddap -c conda-forge python=3.11 \
-  requests pandas numpy scipy matplotlib folium \
-  geopandas xarray netcdf4 erddapy pyobis pyarrow s3fs h3-py \
-  seaborn cartopy jupyterlab -y
-
+conda create -n amss-obis-erddap -c conda-forge python=3.11 requests pandas numpy scipy matplotlib folium jupyterlab nbclient nbformat -y
 conda activate amss-obis-erddap
 ```
 
@@ -93,8 +92,8 @@ git clone https://github.com/marinednadude/amss-2027-obis-erddap-workshop.git
 | :--- | :--- | :--- |
 | **9:00 – 10:00 AM** | **Part 1 — Validating eDNA Species Calls with ODE & OBIS (Python / Colab):** Querying Ocean DNA Explorer (`oceandnaexplorer.org/api`) & OBIS v3 APIs, avoiding `DNADerivedData` circularity, interactive `folium` maps, and spatial/depth permutation tests | Luke Thompson |
 | **10:00 – 10:15 AM** | **Coffee Break & Troubleshooting** | All Instructors |
-| **10:15 – 11:10 AM** | **Part 2 — OBIS Occurrences & Satellite ERDDAP Matchups (R & Python):** WoRMS taxonomic resolution, cloud-native `iobis/speciesgrids` S3 Parquet access, `robis`, and matching JPL MUR SST (`jplMURSST41`) & NSIDC Polar Stereographic Sea Ice (`nsidcG02202v5nh1day`) | Sean McAllister |
-| **11:10 – 12:00 PM** | **Part 3 — Spatial Mapping & Ecological Niche Synthesis:** Composing side-by-side OBIS + satellite maps (`sf`, `patchwork`, `cartopy`), thermal & sea-ice kernel density plots across Pacific Cod, Walrus, and Bearded Seal case studies, & wrap-up | Zack Gold & All |
+| **10:15 – 11:10 AM** | **Part 2 — OBIS Occurrences & Satellite ERDDAP Matchups (R & Colab Python):** WoRMS taxonomic resolution, cloud-native `iobis/speciesgrids` S3 Parquet access, `robis` / OBIS v3 REST queries, and matching JPL MUR SST (`jplMURSST41`) & NSIDC Polar Stereographic Sea Ice (`nsidcG02202v5nh1day`) | Sean McAllister |
+| **11:10 – 12:00 PM** | **Part 3 — Spatial Mapping & Ecological Niche Synthesis:** Composing side-by-side OBIS + satellite maps, thermal & sea-ice kernel density curves across Pacific Cod, Walrus, and Bearded Seal case studies, & wrap-up | Zack Gold & All |
 
 ---
 
@@ -102,5 +101,5 @@ git clone https://github.com/marinednadude/amss-2027-obis-erddap-workshop.git
 
 * **Ocean DNA Explorer (ODE):** NOAA Ocean DNA Explorer REST API (<https://www.oceandnaexplorer.org/docs/api>).
 * **OBIS Point Occurrences & Species Grids:** Ocean Biodiversity Information System (OBIS), Intergovernmental Oceanographic Commission of UNESCO (<https://obis.org>; `s3://obis-products/speciesgrids/h3_7/`).
-* **JPL MUR SST v4.1:** JPL MUR MEaSUREs Project. *GHRSST Level 4 MUR Global Foundation Sea Surface Temperature Analysis (v4.1)* (`jplMURSST41`), via NOAA CoastWatch / PolarWatch ERDDAP.
+* **JPL MUR SST v4.1:** JPL MUR MEaSUREs Project. *GHRSST Level 4 MUR Global Foundation Sea Surface Temperature Analysis (v4.1)* (`jplMURSST41`), via NOAA PolarWatch / CoastWatch ERDDAP.
 * **NOAA/NSIDC Sea Ice Concentration CDR:** Meier, W. N., et al. *NOAA/NSIDC Climate Data Record of Passive Microwave Sea Ice Concentration, Version 5 / Version 4* (`nsidcG02202v5nh1day`), via NOAA PolarWatch ERDDAP (<https://polarwatch.noaa.gov/erddap/>).
