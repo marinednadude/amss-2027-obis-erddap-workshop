@@ -1,0 +1,438 @@
+---
+title: "Pacific Cod + MUR SST (Python)"
+subtitle: "4-Hour Python Code Training Vignette — Pacific Cod (*Gadus macrocephalus*)"
+author:
+  - "Luke Thompson (NOAA AOML / NGI)"
+  - "Sean McAllister (NOAA PMEL / CICOES)"
+  - "Zack Gold (NOAA PMEL)"
+date: "2027-01-25"
+jupyter: python3
+execute:
+  warning: false
+  message: false
+---
+
+## Vignette Overview & Pedagogical Roadmap
+
+For participants who work primarily in **Python**, this companion vignette mirrors the full 4-hour **Pacific cod (*Gadus macrocephalus*) + JPL MUR Sea Surface Temperature (`jplMURSST41`)** training curriculum, adapting the Python workflow from the [IOOS Code Lab White Shark Water Temperature notebook](https://ioos.github.io/ioos_code_lab/content/code_gallery/data_analysis_and_visualization_notebooks/2024-05-16-white_shark_water_temp.html) and OBIS's [`iobis/speciesgrids`](https://github.com/iobis/speciesgrids#data-access) cloud-native Parquet guide:
+
+1. **Hour 1 — Biodiversity Data from OBIS in Python:** Query OBIS's anonymous AWS S3 H3 GeoParquet `speciesgrids` dataset via `pyarrow.dataset` + `s3fs`, pull timestamped *Gadus macrocephalus* (`AphiaID = 254538`) occurrences with `pyobis`, and perform `pandas` QA/QC.
+2. **Hour 2 — Remotely Sensed MUR SST via ERDDAP (`erddapy` & `xarray`):** Connect to NOAA CoastWatch / PolarWatch ERDDAP, match daily `0.01°` `jplMURSST41` SST to every observation using CoastWatch ERDDAP's server-side `convert/interpolate.csv` service (plus `xarray` OPeNDAP subsetting), and pull a 2D gridded SST slice over Alaska.
+3. **Hour 3 — Side-by-Side Cartographic Mapping:** Render side-by-side maps of **(A)** OBIS *Gadus macrocephalus* occurrences and **(B)** gridded MUR SST across the Bering Sea and Gulf of Alaska using `matplotlib` and `cartopy`.
+4. **Hour 4 — Thermal Habitat Density Analysis:** Compute regional thermal niche summaries and plot smooth kernel density curves (`seaborn.kdeplot`) across sea surface temperatures.
+
+---
+
+# Hour 1: Environment Setup & Accessing OBIS Occurrences in Python (60 min)
+
+## Step 1.1: Import Libraries and Define the Alaska Study Domain
+
+```{python}
+from pathlib import Path
+from urllib.parse import quote
+import numpy as np
+import pandas as pd
+import xarray as xr
+
+# OBIS & cloud-native S3 Parquet access
+from pyobis import occurrences
+import pyarrow.dataset as ds
+import pyarrow.fs as pafs
+import h3
+
+# ERDDAP access
+from erddapy import ERDDAP
+
+# Visualization & cartography
+import matplotlib.pyplot as plt
+import seaborn as sns
+import cartopy.crs as ccrs
+import cartopy.feature as cfeature
+
+# Local cache folder for workshop resilience
+DATA_DIR = Path("data")
+DATA_DIR.mkdir(exist_ok=True)
+
+# Consistent Alaska bounding box: Eastern Bering Sea & Gulf of Alaska
+AK_XLIM = (-175.0, -145.0)
+AK_YLIM = (52.0, 62.0)
+
+# Counter-clockwise WKT polygon for OBIS geometry filter
+AK_WKT = (
+    f"POLYGON(({AK_XLIM[0]} {AK_YLIM[0]}, {AK_XLIM[1]} {AK_YLIM[0]}, "
+    f"{AK_XLIM[1]} {AK_YLIM[1]}, {AK_XLIM[0]} {AK_YLIM[1]}, "
+    f"{AK_XLIM[0]} {AK_YLIM[0]}))"
+)
+
+COD_APHIA_ID = 254538  # WoRMS accepted AphiaID for Gadus macrocephalus
+print("Study area WKT:", AK_WKT)
+```
+
+## Step 1.2: Cloud-Native OBIS Access via `iobis/speciesgrids` (S3 GeoParquet)
+
+Using `pyarrow.fs.S3FileSystem(anonymous=True)`, we push predicate filters (`AphiaID == 254538`) directly down to the Parquet row groups on AWS S3 (`obis-products/speciesgrids/h3_7`) and decode H3 resolution-7 cell IDs into latitude/longitude centroids via `h3`.
+
+```{python}
+try:
+    s3 = pafs.S3FileSystem(anonymous=True)
+    grid_ds = ds.dataset("obis-products/speciesgrids/h3_7", filesystem=s3, format="parquet")
+
+    table = grid_ds.to_table(
+        filter=(ds.field("AphiaID") == COD_APHIA_ID),
+        columns=["cell", "AphiaID", "species", "records", "min_year", "max_year"],
+    )
+    cod_h3_df = table.to_pandas()
+
+    # Decode H3 cell index -> (lat, lon)
+    lat_lon = [
+        h3.cell_to_latlng(c) if hasattr(h3, "cell_to_latlng") else h3.h3_to_geo(c)
+        for c in cod_h3_df["cell"]
+    ]
+    cod_h3_df["latitude"] = [pt[0] for pt in lat_lon]
+    cod_h3_df["longitude"] = [pt[1] for pt in lat_lon]
+
+    cod_h3_ak = cod_h3_df[
+        cod_h3_df["longitude"].between(*AK_XLIM)
+        & cod_h3_df["latitude"].between(*AK_YLIM)
+    ].copy()
+    print(f"Retrieved {len(cod_h3_ak):,} H3 resolution-7 cells for Pacific cod in Alaska.")
+    print(cod_h3_ak.head())
+except Exception as exc:
+    print(f"Direct S3 Parquet query skipped ({exc}); proceeding with pyobis API.")
+```
+
+## Step 1.3: Download Timestamped Occurrence Records via `pyobis`
+
+To match each fish detection to contemporaneous daily satellite SST (`jplMURSST41`, starting `2002-06-01`), we query point-level Darwin Core occurrences using `pyobis.occurrences.search()`.
+
+```{python}
+obis_cache = DATA_DIR / "py_obis_pacific_cod_ak.parquet"
+
+if obis_cache.exists():
+    cod_raw = pd.read_parquet(obis_cache)
+    print(f"Loaded cached OBIS occurrences: {len(cod_raw):,} records")
+else:
+    query = occurrences.search(
+        taxonid=COD_APHIA_ID,
+        geometry=AK_WKT,
+        startdate="2002-06-02",
+    )
+    cod_raw = query.execute()
+    cod_raw.to_parquet(obis_cache, index=False)
+    print(f"Downloaded and cached OBIS occurrences: {len(cod_raw):,} records")
+```
+
+## Step 1.4: Pandas QA/QC, Seasonal Grouping, & Workshop Subsampling
+
+```{python}
+# Keep core Darwin Core columns and parse clean YYYY-MM-DD dates
+keep_cols = [
+    c for c in [
+        "id", "dataset_id", "scientificName", "aphiaID",
+        "decimalLongitude", "decimalLatitude", "eventDate",
+        "minimumDepthInMeters", "maximumDepthInMeters", "basisOfRecord"
+    ] if c in cod_raw.columns
+]
+
+cod_clean = cod_raw[keep_cols].copy()
+cod_clean["obs_date"] = pd.to_datetime(
+    cod_clean["eventDate"].astype(str).str.slice(0, 10),
+    format="%Y-%m-%d",
+    errors="coerce",
+)
+
+max_cutoff = pd.Timestamp.utcnow().tz_localize(None) - pd.Timedelta(days=7)
+
+cod_clean = (
+    cod_clean.dropna(subset=["decimalLongitude", "decimalLatitude", "obs_date"])
+    .loc[lambda d: d["obs_date"].between(pd.Timestamp("2002-06-02"), max_cutoff)]
+    .loc[lambda d: d["decimalLongitude"].between(*AK_XLIM) & d["decimalLatitude"].between(*AK_YLIM)]
+    .drop_duplicates(subset=["decimalLongitude", "decimalLatitude", "obs_date"])
+    .copy()
+)
+
+# Assign meteorological season and Alaskan basin
+month_to_season = {
+    12: "Winter (DJF)", 1: "Winter (DJF)", 2: "Winter (DJF)",
+    3: "Spring (MAM)",  4: "Spring (MAM)", 5: "Spring (MAM)",
+    6: "Summer (JJA)",  7: "Summer (JJA)", 8: "Summer (JJA)",
+    9: "Fall (SON)",   10: "Fall (SON)",  11: "Fall (SON)",
+}
+season_order = ["Winter (DJF)", "Spring (MAM)", "Summer (JJA)", "Fall (SON)"]
+
+cod_clean["month"] = cod_clean["obs_date"].dt.month
+cod_clean["season"] = pd.Categorical(
+    cod_clean["month"].map(month_to_season),
+    categories=season_order,
+    ordered=True,
+)
+cod_clean["region"] = np.where(
+    (cod_clean["decimalLatitude"] >= 55.5) & (cod_clean["decimalLongitude"] <= -158.0),
+    "Eastern Bering Sea",
+    "Gulf of Alaska / Aleutians",
+)
+
+# Reproducible 400-point subsample for fast live workshop execution
+cod_workshop = (
+    cod_clean.sample(n=min(400, len(cod_clean)), random_state=20270125)
+    .sort_values("obs_date")
+    .reset_index(drop=True)
+)
+
+print(pd.crosstab(cod_workshop["region"], cod_workshop["season"]))
+```
+
+---
+
+# Hour 2: Pulling Remotely Sensed MUR SST from ERDDAP in Python (60 min)
+
+## Step 2.1: Match Daily MUR SST (`jplMURSST41`) to OBIS Coordinates
+
+In the IOOS Code Lab White Shark tutorial, satellite SST is paired with animal detections over ERDDAP. Here we use ERDDAP's server-side **bilinear interpolation endpoint (`convert/interpolate.csv`)** across batched chunks of 100 points—matching 400 space-time observations in ~3 seconds without firing 400 separate OPeNDAP connections!
+
+```{python}
+ERDDAP_SERVERS = [
+    "https://polarwatch.noaa.gov/erddap",
+    "https://coastwatch.pfeg.noaa.gov/erddap",
+]
+
+matchup_cache = DATA_DIR / "py_cod_mur_sst_matchup.parquet"
+
+if matchup_cache.exists():
+    cod_sst_matched = pd.read_parquet(matchup_cache)
+    print(f"Loaded cached Python OBIS + MUR SST matchups: {len(cod_sst_matched)} rows")
+else:
+    matched_batches = []
+    batch_size = 100
+
+    for start_idx in range(0, len(cod_workshop), batch_size):
+        batch = cod_workshop.iloc[start_idx : start_idx + batch_size].copy()
+        tll_rows = [
+            f"{row.obs_date.strftime('%Y-%m-%d')}T12:00:00Z,{row.decimalLatitude:.5f},{row.decimalLongitude:.5f}"
+            for row in batch.itertuples()
+        ]
+        tll_csv = "time,latitude,longitude\n" + "\n".join(tll_rows)
+
+        for server in ERDDAP_SERVERS:
+            interp_url = (
+                f"{server}/convert/interpolate.csv"
+                f"?TimeLatLonTable={quote(tll_csv, safe='')}"
+                f"&requestCSV=jplMURSST41/analysed_sst/Bilinear/4"
+            )
+            try:
+                res_df = pd.read_csv(interp_url)
+                if len(res_df) == len(batch):
+                    sst_vals = pd.to_numeric(res_df.iloc[:, -1], errors="coerce").to_numpy()
+                    # Defensive Kelvin -> Celsius check
+                    sst_c = np.where(sst_vals > 100, sst_vals - 273.15, sst_vals)
+                    batch["sst_c"] = sst_c
+                    matched_batches.append(batch)
+                    break
+            except Exception as err:
+                print(f"Mirror {server} batch warning: {err}")
+
+    cod_sst_matched = (
+        pd.concat(matched_batches, ignore_index=True)
+        .dropna(subset=["sst_c"])
+        .reset_index(drop=True)
+    )
+    cod_sst_matched.to_parquet(matchup_cache, index=False)
+    print(f"Matched and cached {len(cod_sst_matched)} Pacific cod records with MUR SST!")
+
+print(cod_sst_matched[["obs_date", "region", "decimalLongitude", "decimalLatitude", "sst_c"]].head(10))
+```
+
+## Step 2.2: Pull a Gridded 2D MUR SST Slice Over Alaska with `erddapy` & `xarray`
+
+Following the `erddapy` + `xarray` pattern from the IOOS Code Lab gallery, we open a strided (`0.05°`) 2D MUR SST grid over our Alaskan study domain for `2024-08-15`.
+
+```{python}
+grid_cache = DATA_DIR / "py_mur_sst_alaska_grid.nc"
+MAP_DATE = "2024-08-15"
+
+if grid_cache.exists():
+    ds_sst = xr.open_dataset(grid_cache)
+    sst_2d = ds_sst["analysed_sst"].squeeze()
+else:
+    sst_2d = None
+    for server in ERDDAP_SERVERS:
+        try:
+            e = ERDDAP(server=server, protocol="griddap")
+            e.dataset_id = "jplMURSST41"
+            e.griddap_initialize()
+            e.constraints["time>="] = f"{MAP_DATE}T00:00:00Z"
+            e.constraints["time<="] = f"{MAP_DATE}T23:59:59Z"
+            e.constraints["latitude>="] = AK_YLIM[0]
+            e.constraints["latitude<="] = AK_YLIM[1]
+            e.constraints["latitude_step"] = 5   # 0.05 deg (~5 km) stride
+            e.constraints["longitude>="] = AK_XLIM[0]
+            e.constraints["longitude<="] = AK_XLIM[1]
+            e.constraints["longitude_step"] = 5
+            e.variables = ["analysed_sst"]
+
+            ds_sst = e.to_xarray()
+            sst_2d = ds_sst["analysed_sst"].squeeze()
+            if float(sst_2d.max()) > 100:
+                sst_2d = sst_2d - 273.15
+            sst_2d.to_netcdf(grid_cache)
+            print(f"Downloaded gridded MUR SST slice from {server}")
+            break
+        except Exception as err:
+            print(f"Grid mirror {server} warning: {err}")
+
+print(sst_2d)
+```
+
+---
+
+# Hour 3: Side-by-Side Maps — OBIS Occurrences & MUR SST (`cartopy`) (60 min)
+
+```{python}
+fig, axes = plt.subplots(
+    1, 2,
+    figsize=(14, 6),
+    subplot_kw={"projection": ccrs.PlateCarree()},
+    constrained_layout=True,
+)
+
+# Panel A: OBIS Pacific Cod Occurrences by Season
+ax1 = axes[0]
+ax1.set_extent([AK_XLIM[0], AK_XLIM[1], AK_YLIM[0], AK_YLIM[1]], crs=ccrs.PlateCarree())
+ax1.add_feature(cfeature.OCEAN, facecolor="#e8f1f5")
+ax1.add_feature(cfeature.LAND, facecolor="#d9d4c7", edgecolor="dimgray", linewidth=0.5)
+ax1.gridlines(draw_labels=True, linestyle=":", alpha=0.5)
+
+palette = sns.color_palette("viridis", n_colors=len(season_order))
+for season_label, color in zip(season_order, palette):
+    sub = cod_sst_matched[cod_sst_matched["season"] == season_label]
+    ax1.scatter(
+        sub["decimalLongitude"],
+        sub["decimalLatitude"],
+        label=season_label,
+        color=color,
+        s=22,
+        alpha=0.85,
+        transform=ccrs.PlateCarree(),
+    )
+
+ax1.set_title(
+    f"A. OBIS Occurrences: Pacific Cod (Gadus macrocephalus)\n"
+    f"WoRMS AphiaID: {COD_APHIA_ID} | n = {len(cod_sst_matched)} matched records",
+    fontsize=11,
+    fontweight="bold",
+)
+ax1.legend(loc="lower left", frameon=True, title="Season", fontsize=8.5)
+
+# Panel B: Gridded JPL MUR Sea Surface Temperature
+ax2 = axes[1]
+ax2.set_extent([AK_XLIM[0], AK_XLIM[1], AK_YLIM[0], AK_YLIM[1]], crs=ccrs.PlateCarree())
+mesh = sst_2d.plot.pcolormesh(
+    ax=ax2,
+    transform=ccrs.PlateCarree(),
+    cmap="turbo",
+    add_colorbar=False,
+)
+ax2.add_feature(cfeature.LAND, facecolor="#d9d4c7", edgecolor="dimgray", linewidth=0.5)
+ax2.gridlines(draw_labels=True, linestyle=":", alpha=0.5)
+ax2.set_title(
+    f"B. Remotely Sensed MUR Sea Surface Temperature\n"
+    f"JPL MUR SST v4.1 (jplMURSST41) | Snapshot: {MAP_DATE}",
+    fontsize=11,
+    fontweight="bold",
+)
+cbar = fig.colorbar(mesh, ax=ax2, orientation="horizontal", pad=0.06, shrink=0.85)
+cbar.set_label("MUR Sea Surface Temperature (°C)")
+
+fig.suptitle(
+    "Integrating Biodiversity (OBIS) & Satellite Oceanography (ERDDAP) in Python",
+    fontsize=13,
+    fontweight="bold",
+)
+plt.savefig(DATA_DIR / "py_fig1_obis_mur_sst_side_by_side.png", dpi=300)
+plt.show()
+```
+
+---
+
+# Hour 4: Thermal Habitat Analysis & Density Plots in Python (60 min)
+
+```{python}
+# Summary table overall and by Alaskan region
+summary_by_region = (
+    cod_sst_matched.groupby("region")["sst_c"]
+    .agg(
+        n_obs="count",
+        mean_sst="mean",
+        median_sst="median",
+        q25_sst=lambda s: s.quantile(0.25),
+        q75_sst=lambda s: s.quantile(0.75),
+    )
+    .round(2)
+)
+print(summary_by_region)
+```
+
+```{python}
+med_sst = cod_sst_matched["sst_c"].median()
+q25_sst = cod_sst_matched["sst_c"].quantile(0.25)
+q75_sst = cod_sst_matched["sst_c"].quantile(0.75)
+
+fig, (ax_top, ax_bot) = plt.subplots(2, 1, figsize=(10, 7), sharex=True, constrained_layout=True)
+
+# Top Panel: Overall Kernel Density of Occurrences across SST
+ax_top.axvspan(q25_sst, q75_sst, color="#0085ad", alpha=0.14, label=f"IQR ({q25_sst:.1f}–{q75_sst:.1f} °C)")
+sns.kdeplot(
+    data=cod_sst_matched,
+    x="sst_c",
+    fill=True,
+    color="#003087",
+    alpha=0.35,
+    linewidth=2,
+    ax=ax_top,
+)
+sns.rugplot(data=cod_sst_matched, x="sst_c", color="#003087", alpha=0.35, height=0.05, ax=ax_top)
+ax_top.axvline(med_sst, color="#d95f02", linestyle="--", linewidth=1.8, label=f"Median: {med_sst:.1f} °C")
+ax_top.set_title(
+    "Thermal Distribution of Pacific Cod (Gadus macrocephalus) Occurrences",
+    fontsize=12.5,
+    fontweight="bold",
+)
+ax_top.set_ylabel("Occurrence Density")
+ax_top.legend(loc="upper right")
+
+# Bottom Panel: Regional Breakdown (Eastern Bering Sea vs. Gulf of Alaska)
+region_palette = {
+    "Eastern Bering Sea": "#0072B2",
+    "Gulf of Alaska / Aleutians": "#E69F00",
+}
+sns.kdeplot(
+    data=cod_sst_matched,
+    x="sst_c",
+    hue="region",
+    fill=True,
+    common_norm=False,
+    palette=region_palette,
+    alpha=0.35,
+    linewidth=2,
+    ax=ax_bot,
+)
+sns.rugplot(
+    data=cod_sst_matched,
+    x="sst_c",
+    hue="region",
+    palette=region_palette,
+    alpha=0.4,
+    height=0.05,
+    legend=False,
+    ax=ax_bot,
+)
+ax_bot.set_title(
+    "Regional comparison: colder Eastern Bering Sea shelf vs. Gulf of Alaska / Aleutians",
+    fontsize=10.5,
+)
+ax_bot.set_xlabel("Matched Daily MUR Sea Surface Temperature (°C)")
+ax_bot.set_ylabel("Occurrence Density")
+
+plt.savefig(DATA_DIR / "py_fig2_pacific_cod_sst_density.png", dpi=300)
+plt.show()
+```

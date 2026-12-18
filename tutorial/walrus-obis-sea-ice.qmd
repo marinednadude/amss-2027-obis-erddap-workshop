@@ -1,0 +1,683 @@
+---
+title: "Walrus + Sea Ice (R Tidyverse)"
+subtitle: "4-Hour R Tidyverse Code Training Vignette — Walrus (*Odobenus rosmarus*)"
+author:
+  - "Luke Thompson (NOAA AOML / NGI)"
+  - "Sean McAllister (NOAA PMEL / CICOES)"
+  - "Zack Gold (NOAA PMEL)"
+date: "2027-01-25"
+execute:
+  warning: false
+  message: false
+---
+
+## Vignette Overview & Pedagogical Roadmap
+
+Walrus (*Odobenus rosmarus*) is an ecologically vital Arctic and subarctic marine mammal exhibiting strong sensitivity to seasonal and interannual shifts in sea ice extent and concentration. Pacific walruses (*O. rosmarus divergens*) rely on broken pack ice over shallow continental shelves in the Bering and Chukchi Seas as resting platforms between benthic foraging dives, shifting toward coastal haulouts when summer sea ice retreats north of the continental shelf break.
+
+Across this **4-hour code training tutorial**, we build a complete, reproducible **R `tidyverse`** workflow:
+
+1. **Hour 1 — Biodiversity Data from OBIS:** Resolve species-level taxonomy using WoRMS (`AphiaID = 137077`), query OBIS's cloud-native H3 GeoParquet `speciesgrids` product directly from AWS S3, retrieve timestamped occurrence records via `robis`, and apply `tidyverse` quality-control filters.
+2. **Hour 2 — Remotely Sensed Sea Ice Concentration from ERDDAP:** Query NOAA/NSIDC **Climate Data Record of Passive Microwave Sea Ice Concentration (`nsidcG02202v5nh1day` / `nsidcG02202v4nh1day`)** from NOAA PolarWatch / CoastWatch ERDDAP, project coordinates into NSIDC Polar Stereographic North (`EPSG:3411`), dynamically detect spatial grid axes (`x`/`y` vs. `xgrid`/`ygrid`), match daily satellite sea ice concentration to each observation, and download a gridded 2D sea ice concentration raster over Alaskan Arctic waters.
+3. **Hour 3 — Side-by-Side Spatial Mapping:** Build publication-ready side-by-side Polar Stereographic maps of **(A)** OBIS *Odobenus rosmarus* occurrences and **(B)** gridded sea ice concentration across the Bering, Chukchi, and Beaufort Seas using `sf`, `ggplot2`, and `patchwork`.
+4. **Hour 4 — Sea Ice Habitat Density Analysis:** Quantify walrus sea ice occupancy and construct kernel density plots of occurrences across sea ice concentrations (`0%–100%`).
+
+---
+
+# Hour 1: Environment Setup & Accessing OBIS Occurrences (60 min)
+
+## Step 1.1: Load Packages and Define Our Alaskan Arctic Study Domain
+
+We focus on the **Northern Bering, Chukchi, and Western Beaufort Seas** (`175°W to 140°W`, `56°N to 74°N`). Staying east of the `-180°` antimeridian keeps our Well-Known Text (WKT) query polygon simple for live coding while spanning seasonal ice advance and retreat zones.
+
+```{r setup}
+# Core data manipulation and visualization
+library(tidyverse)
+library(lubridate)
+
+# Marine biodiversity & cloud-native GeoParquet tools
+library(worrms)
+library(robis)
+library(arrow)
+library(h3jsr)
+
+# NOAA ERDDAP satellite data access
+library(rerddap)
+library(rerddapXtracto)
+
+# Spatial vectors, projections, basemaps, and multi-panel plot layout
+library(sf)
+library(rnaturalearth)
+library(rnaturalearthdata)
+library(patchwork)
+library(viridis)
+
+# Create a local cache directory so expensive API pulls are saved locally
+dir.create("data", showWarnings = FALSE)
+
+# Define Alaskan Arctic study domain (Northern Bering, Chukchi & Beaufort Seas)
+arctic_xlim <- c(-175, -140)
+arctic_ylim <- c(56, 74)
+
+# Construct a counter-clockwise Well-Known Text (WKT) polygon for OBIS queries
+arctic_wkt <- sprintf(
+  "POLYGON((%f %f, %f %f, %f %f, %f %f, %f %f))",
+  arctic_xlim[1], arctic_ylim[1],
+  arctic_xlim[2], arctic_ylim[1],
+  arctic_xlim[2], arctic_ylim[2],
+  arctic_xlim[1], arctic_ylim[2],
+  arctic_xlim[1], arctic_ylim[1]
+)
+
+cat("Arctic study area WKT:\n", arctic_wkt, "\n")
+```
+
+## Step 1.2: Verify Species-Level Taxonomic Identity via WoRMS
+
+Using `like = FALSE` and filtering explicitly to `str_to_lower(rank) == "species"` resolves the accepted parent species **WoRMS AphiaID (`137077`)** cleanly without subspecies ambiguity, while automatically retrieving both species- and subspecies-level occurrences in OBIS.
+
+```{r worms-lookup}
+sp_worms <- worrms::wm_records_name(
+  name = "Odobenus rosmarus",
+  like = FALSE
+) |>
+  as_tibble() |>
+  filter(
+    status == "accepted",
+    str_to_lower(rank) == "species",
+    scientificname == "Odobenus rosmarus"
+  ) |>
+  select(AphiaID, scientificname, authority, status, rank)
+
+print(sp_worms)
+
+sp_aphia_id <- sp_worms$AphiaID[1]
+```
+
+## Step 1.3: Cloud-Native OBIS Access via `iobis/speciesgrids` (S3 GeoParquet)
+
+By pointing `arrow::s3_bucket()` at the S3 directory prefix (`"obis-products/speciesgrids/h3_7"`) with `anonymous = TRUE`, Arrow streams only the Parquet row groups matching `AphiaID == 137077` without downloading the full global dataset.
+
+```{r obis-speciesgrids}
+sp_h3_arctic <- tryCatch({
+  bucket <- arrow::s3_bucket(
+    "obis-products/speciesgrids/h3_7",
+    anonymous = TRUE
+  )
+
+  arrow::open_dataset(bucket) |>
+    filter(AphiaID == sp_aphia_id) |>
+    select(any_of(c("cell", "AphiaID", "species", "records", "min_year", "max_year"))) |>
+    collect() |>
+    mutate(
+      coords    = h3jsr::cell_to_point(cell, simple = FALSE),
+      longitude = sf::st_coordinates(coords)[, 1],
+      latitude  = sf::st_coordinates(coords)[, 2]
+    ) |>
+    select(-coords) |>
+    filter(
+      between(longitude, arctic_xlim[1], arctic_xlim[2]),
+      between(latitude,  arctic_ylim[1], arctic_ylim[2])
+    )
+}, error = function(e) {
+  message("Note: Direct S3 query skipped or timed out (", e$message, "). Proceeding with robis API.")
+  NULL
+})
+
+if (!is.null(sp_h3_arctic)) {
+  glimpse(sp_h3_arctic)
+}
+```
+
+## Step 1.4: Download Timestamped Occurrence Records via `robis`
+
+Because the NOAA/NSIDC Passive Microwave Sea Ice Concentration Climate Data Record begins in late **1978**, querying from `1979-01-01` onward lets us integrate multi-decadal survey and telemetry records.
+
+```{r robis-download}
+obis_cache_file <- "data/obis_walrus_arctic.rds"
+
+if (file.exists(obis_cache_file)) {
+  sp_raw <- readRDS(obis_cache_file)
+  message("Loaded cached OBIS walrus records: ", nrow(sp_raw), " rows.")
+} else {
+  sp_raw <- robis::occurrence(
+    taxonid   = sp_aphia_id,
+    geometry  = arctic_wkt,
+    startdate = "1979-01-01"
+  )
+  saveRDS(sp_raw, obis_cache_file)
+  message("Downloaded and cached OBIS walrus records: ", nrow(sp_raw), " rows.")
+}
+
+cat("Total raw OBIS walrus records retrieved:", nrow(sp_raw), "\n")
+```
+
+## Step 1.5: Tidyverse Data Cleaning & Projection to `EPSG:3411`
+
+We clean timestamps and coordinates, group records into seasonal sea-ice regimes (**Advance/Maximum [Dec–May]** vs. **Retreat/Minimum [Jun–Nov]**), and project `(decimalLongitude, decimalLatitude)` into **NSIDC Sea Ice Polar Stereographic North (`EPSG:3411`)** meter coordinates (`xgrid`, `ygrid`).
+
+```{r tidy-clean-obis}
+sp_clean <- sp_raw |>
+  select(any_of(c(
+    "id", "dataset_id", "scientificName", "aphiaID",
+    "decimalLongitude", "decimalLatitude", "eventDate",
+    "date_year", "basisOfRecord", "institutionCode"
+  ))) |>
+  mutate(
+    date_str = str_sub(as.character(eventDate), 1, 10),
+    obs_date = ymd(date_str, quiet = TRUE)
+  ) |>
+  filter(
+    !is.na(decimalLongitude),
+    !is.na(decimalLatitude),
+    !is.na(obs_date),
+    obs_date >= ymd("1979-01-01"),
+    between(decimalLongitude, arctic_xlim[1], arctic_xlim[2]),
+    between(decimalLatitude,  arctic_ylim[1], arctic_ylim[2])
+  ) |>
+  mutate(
+    year   = year(obs_date),
+    month  = month(obs_date),
+    season = case_when(
+      month %in% c(12, 1, 2)  ~ "Winter (DJF)",
+      month %in% c(3, 4, 5)   ~ "Spring (MAM)",
+      month %in% c(6, 7, 8)   ~ "Summer (JJA)",
+      month %in% c(9, 10, 11) ~ "Fall (SON)"
+    ),
+    season = factor(
+      season,
+      levels = c("Winter (DJF)", "Spring (MAM)", "Summer (JJA)", "Fall (SON)")
+    ),
+    ice_regime = if_else(
+      month %in% c(12, 1, 2, 3, 4, 5),
+      "Ice Advance & Maximum (Dec–May)",
+      "Ice Retreat & Minimum (Jun–Nov)"
+    ),
+    sea_basin = if_else(
+      decimalLatitude >= 65.8,
+      "Chukchi & Beaufort Seas (≥65.8°N)",
+      "Northern Bering Sea (<65.8°N)"
+    )
+  ) |>
+  distinct(decimalLongitude, decimalLatitude, obs_date, .keep_all = TRUE)
+
+# Project geographic coordinates (EPSG:4326) to NSIDC Polar Stereographic North (EPSG:3411, meters)
+sp_proj_coords <- sp_clean |>
+  st_as_sf(coords = c("decimalLongitude", "decimalLatitude"), crs = 4326, remove = FALSE) |>
+  st_transform(crs = 3411) |>
+  st_coordinates()
+
+sp_clean <- sp_clean |>
+  mutate(
+    xgrid = sp_proj_coords[, 1],
+    ygrid = sp_proj_coords[, 2]
+  )
+
+glimpse(sp_clean)
+```
+
+```{r subsample-workshop}
+set.seed(20270125)
+
+sp_workshop <- sp_clean |>
+  #slice_sample(n = min(350, nrow(sp_clean))) |>
+  arrange(obs_date)
+
+sp_workshop |>
+  count(sea_basin, season) |>
+  pivot_wider(names_from = season, values_from = n, values_fill = 0)
+```
+
+---
+
+# Hour 2: Pulling Remotely Sensed Sea Ice Concentration from ERDDAP (60 min)
+
+## Working with Projected Polar Satellite Grids (`nsidcG02202v5nh1day` / `v4`)
+
+- **Dataset ID:** `nsidcG02202v5nh1day` (or `nsidcG02202v4nh1day`, *NOAA/NSIDC Climate Data Record of Passive Microwave Sea Ice Concentration, Northern Hemisphere, 25 km, Daily*).
+- **Primary ERDDAP Host:** **NOAA PolarWatch** (`https://polarwatch.noaa.gov/erddap/`).
+- **Spatial Axes:** `x` and `y` in CDR v5 (or `xgrid` and `ygrid` in CDR v4), in **meters** (`EPSG:3411`, `25,000 m` resolution).
+- **Variable of Interest:** `cdr_seaice_conc` — sea ice concentration expressed as a **fraction from `0.0` to `1.0`** (`0%` to `100%` ice cover).
+
+## Step 2.1: Inspect Dataset Metadata with Version & Mirror Failover
+
+```{r erddap-info}
+candidate_erddaps <- c(
+  "https://polarwatch.noaa.gov/erddap/",
+  "https://coastwatch.pfeg.noaa.gov/erddap/",
+  "https://upwell.pfeg.noaa.gov/erddap/"
+)
+
+candidate_ids <- c(
+  "nsidcG02202v5nh1day",
+  "nsidcG02202v4nh1day"
+)
+
+ice_info   <- NULL
+erddap_url <- NULL
+ice_id     <- NULL
+err_log    <- character()
+
+for (u in candidate_erddaps) {
+  clean_u <- sub("^\\[.*\\]\\((.*)\\)$", "\\1", trimws(u))
+
+  for (id in candidate_ids) {
+    res <- tryCatch(
+      rerddap::info(datasetid = id, url = clean_u),
+      error = function(e) {
+        err_log <<- c(err_log, paste0(clean_u, " [", id, "]: ", conditionMessage(e)))
+        NULL
+      }
+    )
+    if (!is.null(res)) {
+      ice_info   <- res
+      erddap_url <- clean_u
+      ice_id     <- id
+      message("Connected to ", ice_id, " on: ", erddap_url)
+      break
+    }
+  }
+  if (!is.null(ice_info)) break
+}
+
+if (is.null(ice_info)) {
+  pw_search <- tryCatch(
+    rerddap::ed_search(query = "G02202 nh 1day", which = "griddap",
+                       url = "https://polarwatch.noaa.gov/erddap/"),
+    error = function(e) NULL
+  )
+  if (!is.null(pw_search) && nrow(pw_search$info) > 0) {
+    ice_id     <- pw_search$info$dataset_id[1]
+    erddap_url <- "https://polarwatch.noaa.gov/erddap/"
+    ice_info   <- rerddap::info(ice_id, url = erddap_url)
+    message("Connected via catalog search to ", ice_id, " on: ", erddap_url)
+  }
+}
+
+if (is.null(ice_info)) {
+  stop(
+    "Could not connect to NSIDC Sea Ice Concentration on any candidate ERDDAP server.\n",
+    "Underlying errors:\n  - ", paste(err_log, collapse = "\n  - ")
+  )
+}
+
+print(ice_info)
+```
+
+## Step 2.2: Match Daily Sea Ice Concentration to Each Observation (`rxtracto`)
+
+We dynamically detect whether the active ERDDAP dataset uses `x`/`y` (v5) or `xgrid`/`ygrid` (v4) and pass those axis names into `rerddapXtracto::rxtracto()` with a 25 km (`25000 m`) neighborhood.
+
+```{r rxtracto-matchup}
+matchup_cache_file <- "data/walrus_seaice_matchup.rds"
+
+x_axis_name <- intersect(c("x", "xgrid"), names(ice_info$alldata))[1]
+y_axis_name <- intersect(c("y", "ygrid"), names(ice_info$alldata))[1]
+
+if (is.na(x_axis_name) || is.na(y_axis_name)) {
+  stop("Could not identify projected X/Y axes in ice_info$alldata. Found: ",
+       paste(names(ice_info$alldata), collapse = ", "))
+}
+
+message("Detected ERDDAP spatial axes: x = '", x_axis_name, "', y = '", y_axis_name, "'")
+
+if (file.exists(matchup_cache_file)) {
+  sp_ice_matched <- readRDS(matchup_cache_file)
+  message("Loaded cached OBIS + Sea Ice matchups: ", nrow(sp_ice_matched), " records.")
+} else {
+  time_df  <- ice_info$alldata$time
+  time_row <- time_df[time_df$attribute_name == "actual_range", "value"]
+  if (length(time_row) > 0 && !is.na(time_row[1])) {
+    t_bounds <- as.numeric(strsplit(as.character(time_row[1]), ",")[[1]])
+    erddap_min_date <- as.Date(as.POSIXct(t_bounds[1], origin = "1970-01-01", tz = "UTC"))
+    erddap_max_date <- as.Date(as.POSIXct(t_bounds[2], origin = "1970-01-01", tz = "UTC"))
+  } else {
+    erddap_min_date <- as.Date("1978-10-25")
+    erddap_max_date <- as.Date("2025-12-31")
+  }
+
+  x_df  <- ice_info$alldata[[x_axis_name]]
+  y_df  <- ice_info$alldata[[y_axis_name]]
+  x_val <- x_df[x_df$attribute_name == "actual_range", "value"][1]
+  y_val <- y_df[y_df$attribute_name == "actual_range", "value"][1]
+
+  x_row <- as.numeric(strsplit(as.character(x_val), ",")[[1]])
+  y_row <- as.numeric(strsplit(as.character(y_val), ",")[[1]])
+
+  sp_valid <- sp_workshop |>
+    filter(
+      !is.na(xgrid),
+      !is.na(ygrid),
+      !is.na(obs_date),
+      obs_date >= erddap_min_date,
+      obs_date <= erddap_max_date,
+      between(xgrid, min(x_row), max(x_row)),
+      between(ygrid, min(y_row), max(y_row))
+    )
+
+  message(
+    "Matching ", nrow(sp_valid), " walrus records across valid ERDDAP window (",
+    erddap_min_date, " to ", erddap_max_date, ")..."
+  )
+
+  ice_extract <- rerddapXtracto::rxtracto(
+    dataInfo     = ice_info,
+    parameter    = "cdr_seaice_conc",
+    xcoord       = as.numeric(sp_valid$xgrid),
+    ycoord       = as.numeric(sp_valid$ygrid),
+    tcoord       = format(sp_valid$obs_date, "%Y-%m-%d"),
+    xName        = x_axis_name,
+    yName        = y_axis_name,
+    xlen         = 25000,
+    ylen         = 25000,
+    progress_bar = FALSE
+  )
+
+  if (!is.list(ice_extract) && !is.data.frame(ice_extract)) {
+    stop("rxtracto() returned an unexpected message: ", paste(ice_extract, collapse = " | "))
+  }
+
+  nms      <- names(ice_extract)
+  mean_col <- nms[grepl("^mean", nms)][1]
+  sd_col   <- nms[grepl("^stdev", nms)][1]
+  n_col    <- nms[grepl("^n($| )", nms)][1]
+
+  sp_ice_matched <- sp_valid |>
+    mutate(
+      ice_frac = if (!is.na(mean_col)) as.numeric(ice_extract[[mean_col]]) else NA_real_,
+      ice_sd   = if (!is.na(sd_col))   as.numeric(ice_extract[[sd_col]])   else NA_real_,
+      ice_n    = if (!is.na(n_col))    as.numeric(ice_extract[[n_col]])    else NA_real_
+    ) |>
+    filter(!is.na(ice_frac), between(ice_frac, 0, 1)) |>
+    mutate(ice_pct = ice_frac * 100)
+
+  saveRDS(sp_ice_matched, matchup_cache_file)
+  message("Cached ", nrow(sp_ice_matched), " matched walrus + sea ice records.")
+}
+
+sp_ice_matched |>
+  select(obs_date, sea_basin, decimalLongitude, decimalLatitude, ice_frac, ice_pct) |>
+  head(10)
+```
+
+## Step 2.3: Download a Gridded 2D Sea Ice Concentration Slice (`griddap`)
+
+```{r griddap-slice}
+grid_cache_file <- "data/nsidc_seaice_arctic_grid.rds"
+
+domain_poly_3411 <- st_bbox(
+  c(
+    xmin = arctic_xlim[1], xmax = arctic_xlim[2],
+    ymin = arctic_ylim[1], ymax = arctic_ylim[2]
+  ),
+  crs = st_crs(4326)
+) |>
+  st_as_sfc() |>
+  st_segmentize(dfMaxLength = 50000) |>
+  st_transform(crs = 3411)
+
+bbox_3411 <- st_bbox(domain_poly_3411)
+
+time_row <- ice_info$alldata$time[ice_info$alldata$time$attribute_name == "actual_range", "value"]
+max_yr <- year(as.Date(as.POSIXct(
+  as.numeric(strsplit(as.character(time_row[1]), ",")[[1]][2]),
+  origin = "1970-01-01", tz = "UTC"
+)))
+map_date <- sprintf("%d-05-15", min(2023, max_yr - 1))
+
+if (file.exists(grid_cache_file)) {
+  arctic_ice_grid <- readRDS(grid_cache_file)
+  message("Loaded cached gridded sea ice slice.")
+} else {
+  x_dim <- intersect(c("x", "xgrid"), names(ice_info$alldata))[1]
+  y_dim <- intersect(c("y", "ygrid"), names(ice_info$alldata))[1]
+
+  x_valid <- as.numeric(strsplit(as.character(
+    ice_info$alldata[[x_dim]][ice_info$alldata[[x_dim]]$attribute_name == "actual_range", "value"][1]
+  ), ",")[[1]])
+  y_valid <- as.numeric(strsplit(as.character(
+    ice_info$alldata[[y_dim]][ice_info$alldata[[y_dim]]$attribute_name == "actual_range", "value"][1]
+  ), ",")[[1]])
+
+  x_req <- c(max(bbox_3411["xmin"], min(x_valid)), min(bbox_3411["xmax"], max(x_valid)))
+  y_req <- c(max(bbox_3411["ymin"], min(y_valid)), min(bbox_3411["ymax"], max(y_valid)))
+
+  griddap_args <- list(
+    datasetx = ice_info,
+    time     = c(map_date, map_date),
+    fields   = "cdr_seaice_conc"
+  )
+  griddap_args[[y_dim]] <- as.numeric(y_req)
+  griddap_args[[x_dim]] <- as.numeric(x_req)
+
+  ice_grid_raw <- do.call(rerddap::griddap, griddap_args)
+
+  arctic_ice_grid <- ice_grid_raw$data |>
+    as_tibble() |>
+    rename(
+      xgrid = any_of(c("x", "xgrid")),
+      ygrid = any_of(c("y", "ygrid"))
+    ) |>
+    filter(!is.na(cdr_seaice_conc), between(cdr_seaice_conc, 0, 1)) |>
+    mutate(ice_pct = cdr_seaice_conc * 100)
+
+  saveRDS(arctic_ice_grid, grid_cache_file)
+}
+
+glimpse(arctic_ice_grid)
+```
+
+---
+
+# Hour 3: Side-by-Side Polar Stereographic Maps — OBIS & Sea Ice (60 min)
+
+```{r basemap-sf}
+world_3411 <- rnaturalearth::ne_countries(
+  scale = "medium",
+  returnclass = "sf"
+) |>
+  st_transform(crs = 3411)
+
+sp_sf_3411 <- sp_ice_matched |>
+  st_as_sf(coords = c("decimalLongitude", "decimalLatitude"), crs = 4326) |>
+  st_transform(crs = 3411)
+
+theme_arctic_map <- function() {
+  theme_minimal(base_size = 11) +
+    theme(
+      panel.background = element_rect(fill = "#0b2545", color = NA),
+      panel.grid.major = element_line(color = "#3a5a78", linewidth = 0.3, linetype = "dotted"),
+      panel.border     = element_rect(color = "grey25", fill = NA, linewidth = 0.6),
+      plot.title       = element_text(face = "bold", size = 12),
+      plot.subtitle    = element_text(color = "grey30", size = 9.5),
+      legend.position  = "bottom",
+      legend.key.width = unit(1.4, "cm")
+    )
+}
+```
+
+```{r side-by-side-maps, fig.width=13, fig.height=6.5, dpi=300}
+xlim_3411 <- c(bbox_3411["xmin"], bbox_3411["xmax"])
+ylim_3411 <- c(bbox_3411["ymin"], bbox_3411["ymax"])
+
+p_obis_sp <- ggplot() +
+  geom_sf(data = world_3411, fill = "#d9d4c7", color = "grey35", linewidth = 0.3) +
+  geom_sf(data = sp_sf_3411, aes(color = season), size = 2.0, alpha = 0.85) +
+  coord_sf(crs = st_crs(3411), xlim = xlim_3411, ylim = ylim_3411, expand = FALSE) +
+  scale_color_viridis_d(option = "plasma", begin = 0.15, end = 0.92, name = "Observation Season") +
+  labs(
+    title = "A. OBIS Occurrences: Walrus (Odobenus rosmarus)",
+    subtitle = paste0("WoRMS AphiaID: ", sp_aphia_id, " | n = ", nrow(sp_ice_matched), " matched records"),
+    x = NULL, y = NULL
+  ) +
+  theme_arctic_map() +
+  guides(color = guide_legend(override.aes = list(size = 3.2, alpha = 1)))
+
+p_seaice <- ggplot() +
+  geom_tile(
+    data = arctic_ice_grid,
+    aes(x = xgrid, y = ygrid, fill = ice_pct),
+    width = 25000, height = 25000
+  ) +
+  geom_sf(data = world_3411, fill = "#d9d4c7", color = "grey35", linewidth = 0.3) +
+  coord_sf(crs = st_crs(3411), xlim = xlim_3411, ylim = ylim_3411, expand = FALSE) +
+  scale_fill_gradientn(
+    colors = c("#0b2545", "#1d5b8c", "#4ea8de", "#a9d6e5", "#f8f9fa"),
+    limits = c(0, 100),
+    name = "Sea Ice Concentration (%)"
+  ) +
+  labs(
+    title = "B. NOAA/NSIDC Passive Microwave Sea Ice Concentration",
+    subtitle = paste0("NSIDC CDR (", ice_id, ", 25 km EPSG:3411) | Snapshot: ", map_date),
+    x = NULL, y = NULL
+  ) +
+  theme_arctic_map()
+
+combined_arctic_maps <- (p_obis_sp + p_seaice) +
+  plot_layout(ncol = 2) +
+  plot_annotation(
+    title = "Integrating Arctic Biodiversity (OBIS) & Satellite Sea Ice (ERDDAP) in Alaskan Waters",
+    caption = "Data sources: OBIS (robis) & NOAA/NSIDC Sea Ice Concentration CDR via NOAA PolarWatch ERDDAP",
+    theme = theme(
+      plot.title = element_text(face = "bold", size = 14),
+      plot.caption = element_text(color = "grey40", size = 9)
+    )
+  )
+
+combined_arctic_maps
+
+ggsave(
+  filename = "data/fig1_walrus_obis_seaice_side_by_side.png",
+  plot     = combined_arctic_maps,
+  width    = 13,
+  height   = 6.5,
+  dpi      = 300
+)
+```
+
+---
+
+# Hour 4: Sea Ice Habitat Occupancy & Kernel Density Plots (60 min)
+
+```{r seaice-summary}
+overall_ice_stats <- sp_ice_matched |>
+  summarise(
+    n_obs      = n(),
+    mean_ice   = round(mean(ice_pct, na.rm = TRUE), 1),
+    sd_ice     = round(sd(ice_pct, na.rm = TRUE), 1),
+    median_ice = round(median(ice_pct, na.rm = TRUE), 1),
+    q25_ice    = round(quantile(ice_pct, 0.25, na.rm = TRUE), 1),
+    q75_ice    = round(quantile(ice_pct, 0.75, na.rm = TRUE), 1),
+    pct_in_ice = round(mean(ice_pct >= 15, na.rm = TRUE) * 100, 1)
+  )
+
+print(overall_ice_stats)
+
+seasonal_ice_stats <- sp_ice_matched |>
+  group_by(ice_regime) |>
+  summarise(
+    n_obs      = n(),
+    mean_ice   = round(mean(ice_pct), 1),
+    median_ice = round(median(ice_pct), 1),
+    iqr_ice    = round(IQR(ice_pct), 1),
+    pct_gt_15  = round(mean(ice_pct >= 15) * 100, 1),
+    .groups    = "drop"
+  )
+
+print(seasonal_ice_stats)
+```
+
+```{r seaice-density-plot, fig.width=10, fig.height=7, dpi=300}
+mean_ice <- overall_ice_stats$mean_ice
+med_ice  <- overall_ice_stats$median_ice
+
+p_ice_density_all <- ggplot(sp_ice_matched, aes(x = ice_pct)) +
+  annotate("rect", xmin = 15, xmax = 80, ymin = -Inf, ymax = Inf, fill = "#4ea8de", alpha = 0.14) +
+  annotate(
+    "text", x = 47.5, y = Inf, vjust = 1.6,
+    label = "Marginal / Broken Pack Ice Zone (15%–80%)",
+    size = 3.2, fontface = "italic", color = "#1d5b8c"
+  ) +
+  geom_density(
+    fill = "#003087", color = "#003087", alpha = 0.35,
+    linewidth = 1.0, bounds = c(0, 100), adjust = 1.05
+  ) +
+  geom_rug(alpha = 0.35, color = "#003087", length = unit(0.04, "npc")) +
+  geom_vline(xintercept = 15, linetype = "dotted", color = "#1d5b8c", linewidth = 0.8) +
+  geom_vline(xintercept = mean_ice, linetype = "dashed", color = "#d95f02", linewidth = 0.9) +
+  annotate(
+    "label", x = mean_ice, y = Inf, vjust = 3.1,
+    label = sprintf("Mean: %.1f%% | Median: %.1f%%", mean_ice, med_ice),
+    size = 3.2, fontface = "bold", color = "#d95f02", fill = "white"
+  ) +
+  scale_x_continuous(limits = c(0, 100), breaks = seq(0, 100, by = 10), labels = function(x) paste0(x, "%")) +
+  labs(
+    title = "Sea Ice Concentration Distribution of Walrus (Odobenus rosmarus) Occurrences",
+    subtitle = paste0("Matched daily NOAA/NSIDC Sea Ice Concentration CDR (", ice_id, ") at OBIS locations & dates"),
+    x = NULL,
+    y = "Occurrence Density"
+  ) +
+  theme_minimal(base_size = 11.5) +
+  theme(
+    plot.title = element_text(face = "bold", size = 13),
+    plot.subtitle = element_text(color = "grey30", size = 10),
+    panel.grid.minor = element_blank()
+  )
+
+p_ice_density_season <- ggplot(sp_ice_matched, aes(x = ice_pct, fill = ice_regime, color = ice_regime)) +
+  geom_density(alpha = 0.35, linewidth = 0.95, bounds = c(0, 100), adjust = 1.05) +
+  geom_rug(alpha = 0.4, length = unit(0.04, "npc")) +
+  scale_fill_manual(
+    values = c(
+      "Ice Advance & Maximum (Dec–May)" = "#0072B2",
+      "Ice Retreat & Minimum (Jun–Nov)" = "#E69F00"
+    ),
+    name = "Seasonal Sea-Ice Regime"
+  ) +
+  scale_color_manual(
+    values = c(
+      "Ice Advance & Maximum (Dec–May)" = "#0072B2",
+      "Ice Retreat & Minimum (Jun–Nov)" = "#E69F00"
+    ),
+    name = "Seasonal Sea-Ice Regime"
+  ) +
+  scale_x_continuous(limits = c(0, 100), breaks = seq(0, 100, by = 10), labels = function(x) paste0(x, "%")) +
+  labs(
+    subtitle = "Seasonal shift between winter/spring pack-ice occupancy and summer/fall ice retreat",
+    x = "Matched Daily Sea Ice Concentration (%)",
+    y = "Occurrence Density"
+  ) +
+  theme_minimal(base_size = 11.5) +
+  theme(
+    plot.subtitle = element_text(color = "grey30", size = 10),
+    legend.position = "bottom",
+    panel.grid.minor = element_blank()
+  )
+
+sp_ice_density_fig <- (p_ice_density_all / p_ice_density_season) +
+  plot_layout(heights = c(1.15, 1))
+
+sp_ice_density_fig
+
+ggsave(
+  filename = "data/fig2_walrus_seaice_density.png",
+  plot     = sp_ice_density_fig,
+  width    = 10,
+  height   = 7,
+  dpi      = 300
+)
+```
+
+---
+
+## Coding Challenge & Stretch Exercises
+
+1. **Interspecific Ice-Niche Comparison:** Load `data/bearded_seal_seaice_matchup.rds` alongside `data/walrus_seaice_matchup.rds` (from the **Bearded Seal Sea Ice** tab) and overlay both species' sea ice concentration density curves on a single plot!
+2. **Decadal Sea Ice Loss Comparison:** Split `sp_ice_matched` into an early satellite era (`1979–2000`) and a recent Arctic amplification era (`2005–present`) to test whether modern observations occur at lower sea ice concentrations or higher latitudes.
+3. **Compare Northern Bering vs. Chukchi/Beaufort Basins:** Swap `fill = ice_regime` for `fill = sea_basin` in the bottom density plot to compare ice concentrations occupied in the seasonal Bering Sea pack versus the higher-latitude Chukchi and Beaufort shelves.
+
+## Reproducibility & Session Info
+
+```{r session-info}
+sessionInfo()
+```

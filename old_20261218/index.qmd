@@ -1,0 +1,33 @@
+---
+title: "Integrating Marine Biodiversity (OBIS) & Satellite Ocean Data (ERDDAP) in R"
+subtitle: "Alaska Marine Science Symposium (AMSS) 2027 Hands-On Code Workshop"
+---
+
+::: {.hero-banner}
+## AMSS 2027 Code Training Workshop
+**Date:** Monday, January 25, 2027 | **Time:** 9:00 AM – 12:00 PM AKST  
+**Location:** Alaska Marine Science Symposium, Anchorage, AK  
+:::
+
+## Workshop Overview
+
+Marine biodiversity observations become far more actionable when paired with physical oceanographic context. In this hands-on coding workshop, participants will learn reproducible **R `tidyverse`** workflows to retrieve species occurrence records from the **Ocean Biodiversity Information System (OBIS)** and combine them with remotely sensed **Multi-scale Ultra-high Resolution (MUR) Sea Surface Temperature (SST)** hosted on **NOAA CoastWatch ERDDAP**.
+
+Using **Pacific cod (*Gadus macrocephalus*)** across the Gulf of Alaska and Bering Sea as our focal case study, participants will build an end-to-end pipeline from raw cloud/API queries to publication-ready spatial maps and thermal habitat density curves.
+
+## Organizers & Instructors
+
+| Instructor | Affiliation |
+| :--- | :--- |
+| **Luke Thompson** | NOAA Atlantic Oceanographic and Meteorological Laboratory (AOML) / Northern Gulf Institute (NGI) |
+| **Sean McAllister** | NOAA Pacific Marine Environmental Laboratory (PMEL) / Cooperative Institute for Climate, Ocean, and Ecosystem Studies (CICOES) |
+| **Zack Gold** | NOAA Pacific Marine Environmental Laboratory (PMEL) |
+
+## Learning Objectives
+
+1. **Query OBIS Marine Biodiversity Data:** Access both cloud-native H3-gridded GeoParquet biodiversity summaries (`iobis/speciesgrids`) via `arrow` and point-level timestamped occurrence records via `robis`.
+2. **Navigate ERDDAP Satellite Products:** Discover dataset metadata and pull 0.01° JPL MUR SST (`jplMURSST41`) fields and spatiotemporal point matchups using `rerddap` and `rerddapXtracto`.
+3. **Harmonize Space-Time Datasets in `tidyverse`:** Perform taxonomic validation, coordinate/date QA/QC, and ecological thermal summaries using `dplyr`, `tidyr`, and `lubridate`.
+4. **Build Publication-Quality Visualizations:** Construct side-by-side occurrence and SST maps (`sf`, `ggplot2`, `patchwork`) and thermal habitat kernel density plots.
+
+👉 **Head over to the [Participant Guide](participant-guide.qmd) to set up your laptop before arriving at AMSS!**

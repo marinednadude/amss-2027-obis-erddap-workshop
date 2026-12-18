@@ -1,0 +1,69 @@
+project:
+  type: website
+  output-dir: _site
+
+website:
+  title: "AMSS 2027: OBIS + ERDDAP Workshop"
+  repo-url: https://github.com/marinednadude/amss-2027-obis-erddap-workshop
+  repo-actions: [edit, issue]
+  bread-crumbs: true
+  page-navigation: true
+
+navbar:
+    background: "#003087"
+    foreground: "#ffffff"
+    search: true
+    left:
+      - text: "About"
+        href: index.qmd
+      - text: "Participant Guide"
+        href: participant-guide.qmd
+      - text: "Vignettes"
+        menu:
+          - text: "1. Pacific Cod + MUR SST"
+            href: tutorial/pacific-cod-obis-sst.qmd
+          - text: "2. Walrus + Sea Ice Concentration"
+            href: tutorial/walrus-obis-sea-ice.qmd
+          - text: "3. Bearded Seal + Sea Ice Concentration"
+            href: tutorial/bearded-seal-obis-sea-ice.qmd
+      - text: "Code of Conduct"
+        href: code-of-conduct.qmd
+
+  sidebar:
+    style: "docked"
+    search: true
+    contents:
+      - section: "AMSS 2027 Workshop"
+        contents:
+          - index.qmd
+          - participant-guide.qmd
+      - section: "4-Hour Code Training"
+        contents:
+          - tutorial/pacific-cod-obis-sst.qmd
+          - tutorial/walrus-obis-sea-ice.qmd
+          - tutorial/bearded-seal-obis-sea-ice.qmd
+      - section: "Community"
+        contents:
+          - code-of-conduct.qmd
+
+  page-footer:
+    background: "#f4f6f9"
+    left: |
+      Hosted at the **Alaska Marine Science Symposium (AMSS)** | Jan 25, 2027  
+      NOAA AOML / NGI • NOAA PMEL / CICOES
+    right: |
+      [Improve this page](https://github.com/marinednadude/amss-2027-obis-erddap-workshop) • [Code of Conduct](code-of-conduct.qmd)
+execute:
+  freeze: auto
+  
+format:
+  html:
+    theme:
+      - cosmo
+      - styles.scss
+    toc: true
+    toc-depth: 3
+    code-copy: true
+    code-overflow: wrap
+    code-link: true
+    anchor-sections: true

@@ -3,18 +3,18 @@ title: "Participant Guide"
 subtitle: "Everything you need before, during, and after the AMSS 2027 Workshop"
 ---
 
-Welcome to the **AMSS 2027 OBIS + ERDDAP Workshop**! This guide covers event logistics, pre-workshop software installation, the session agenda, and where to get help so we can spend our time together writing code rather than troubleshooting installs on conference Wi-Fi.
+Welcome to the **AMSS 2027 OBIS + ERDDAP Workshop**! This guide covers event logistics, pre-workshop software installation for **both R and Python tracks**, the session agenda, and where to get help so we can spend our time together writing code rather than troubleshooting installs on conference Wi-Fi.
 
 ## Logistics at a Glance
 
 * **Event:** Alaska Marine Science Symposium (AMSS) 2027 Workshop
 * **Date:** Monday, January 25, 2027
-* **Live Session Time:** 9:00 AM – 12:00 PM AKST *(3-hour in-person workshop; full 4-hour self-paced & extended code curriculum provided in the vignette)*
+* **Live Session Time:** 9:00 AM – 12:00 PM AKST *(3-hour in-person workshop; full 4-hour self-paced & extended multi-species curriculum provided across the four vignette tabs)*
 * **Hosts:**
   * **Luke Thompson** (NOAA AOML / NGI)
   * **Sean McAllister** (NOAA PMEL / CICOES)
   * **Zack Gold** (NOAA PMEL)
-* **GitHub Repository:** `https://github.com/marinednadude/amss-2027-obis-erddap-workshop`
+* **GitHub Repository:** <https://github.com/marinednadude/amss-2027-obis-erddap-workshop>
 
 ---
 
@@ -22,22 +22,22 @@ Welcome to the **AMSS 2027 OBIS + ERDDAP Workshop**! This guide covers event log
 
 ::: {.callout-important}
 ### Complete Before Monday, January 25, 2027
-Conference Wi-Fi can bottleneck large spatial package downloads (`sf`, `arrow`, `terra`). Please complete Steps 1–3 at home or at your hotel prior to 9:00 AM on Monday.
+Conference Wi-Fi can bottleneck large spatial package downloads (`sf`, `arrow`, `cartopy`, `xarray`). Please complete the setup for your preferred language (**R Track** and/or **Python Track**) prior to 9:00 AM on Monday.
 :::
 
-### 1. Install R and RStudio
-* **R:** Version **4.3.0 or newer** ([Download from CRAN](https://cloud.r-project.org/))
-* **RStudio Desktop:** Recent release ([Download from Posit](https://posit.co/download/rstudio-desktop/)) *(VS Code or Positron with R extensions are also welcome).*
-* **System Spatial Libraries (macOS / Linux users):**
-  * **macOS (Homebrew):** `brew install pkg-config gdal geos proj udunits apache-arrow`
-  * **Ubuntu/Debian:** `sudo apt-get install -y libgdal-dev libgeos-dev libproj-dev libudunits2-dev`
-  * **Windows:** Install [Rtools43/44](https://cran.r-project.org/bin/windows/Rtools/) if prompted; CRAN binary packages include spatial libraries automatically.
+### Track A: R `tidyverse` Setup (Primary Live Instruction Track)
 
-### 2. Install Required R Packages
+#### 1. Install R and RStudio
+* **R:** Version **4.3.0 or newer** ([Download from CRAN](https://cloud.r-project.org/))
+* **RStudio Desktop:** Recent release ([Download from Posit](https://posit.co/download/rstudio-desktop/)) *(Positron or VS Code also welcome).*
+* **System Spatial Libraries (macOS / Linux users):**
+  * **macOS (Homebrew):** `brew install pkg-config gdal geos proj udunits netcdf apache-arrow`
+  * **Ubuntu/Debian:** `sudo apt-get install -y libgdal-dev libgeos-dev libproj-dev libudunits2-dev libnetcdf-dev`
+
+#### 2. Install Required R Packages
 Open RStudio and run the following setup script in your Console:
 
 ```r
-# Core tidyverse, OBIS, ERDDAP, spatial, and plotting packages
 required_pkgs <- c(
   "tidyverse",        # Data wrangling and ggplot2
   "lubridate",        # Date-time parsing
@@ -47,9 +47,10 @@ required_pkgs <- c(
   "h3jsr",            # Uber H3 hexagonal grid conversions
   "rerddap",          # NOAA ERDDAP griddap/tabledap client
   "rerddapXtracto",   # Spatiotemporal point-to-grid ERDDAP matchups
-  "sf",               # Simple Features spatial vectors
+  "ncdf4",            # NetCDF reader used by rerddap/rerddapXtracto
+  "sf",               # Simple Features spatial vectors & EPSG:3411 projections
   "rnaturalearth",    # Coastline basemaps
-  "rnaturalearthdata",# High/medium resolution Natural Earth data
+  "rnaturalearthdata",# Medium-resolution Natural Earth polygons
   "patchwork",        # Side-by-side multi-panel ggplot composition
   "viridis"           # Perceptually uniform color palettes
 )
@@ -60,54 +61,43 @@ if (length(new_pkgs) > 0) {
 }
 ```
 
-### 3. Verify Your Installation & API Connectivity
-Run this 10-second verification snippet in R. If it prints `"Ready for AMSS 2027!"`, your laptop is completely configured:
+---
 
-```r
-library(tidyverse)
-library(robis)
-library(rerddap)
-library(rerddapXtracto)
-library(sf)
-library(patchwork)
+### Track B: Python Setup (Companion Python Vignette Track)
 
-# Test CoastWatch ERDDAP metadata handshake
-sst_check <- rerddap::info("jplMURSST41", url = "https://coastwatch.pfeg.noaa.gov/erddap/")
-if (!is.null(sst_check)) message("Ready for AMSS 2027!")
-```
+If you prefer working in Python (modeled directly on the IOOS Code Lab Python notebooks), create a dedicated `conda` or `mamba` environment:
 
-### 4. Clone or Download the Workshop Repository
 ```bash
-git clone https://github.com/YOUR-ORG/amss-2027-obis-erddap-workshop.git
+conda create -n amss-obis-erddap -c conda-forge python=3.11   pandas geopandas xarray netcdf4 erddapy pyobis pyarrow s3fs h3-py   matplotlib seaborn cartopy jupyterlab -y
+
+conda activate amss-obis-erddap
 ```
-*(No Git installed? Click the green **Code → Download ZIP** button on the GitHub repository page and unzip it on your Desktop.)*
+
+---
+
+### Clone or Download the Workshop Repository
+```bash
+git clone https://github.com/marinednadude/amss-2027-obis-erddap-workshop.git
+```
+*(No Git installed? Click the green **Code → Download ZIP** button on <https://github.com/marinednadude/amss-2027-obis-erddap-workshop> and unzip it on your Desktop.)*
 
 ---
 
 ## Schedule & Training Pacing
 
-The [R Tidyverse Vignette](tutorial/pacific-cod-obis-sst.qmd) is designed as a comprehensive **4-hour modular curriculum**. During our **3-hour live AMSS block (9:00 AM – 12:00 PM)**, we move briskly through all four modules using pre-tested spatial bounds, leaving the extended H3 cloud queries and regional comparison exercises as guided take-home extensions.
-
 | Live AMSS Time (3-Hr) | Full Curriculum Pacing (4-Hr) | Module & Topics | Lead |
 | :--- | :--- | :--- | :--- |
-| **9:00 – 9:45 AM** | **Hour 1** (0:00 – 1:00) | **Welcome & OBIS Data Access:** Taxonomic resolution (`AphiaID 254538`), cloud-native `iobis/speciesgrids` S3 Parquet access, `robis` occurrence queries, & `tidyverse` QA/QC | Luke Thompson |
-| **9:45 – 10:30 AM** | **Hour 2** (1:00 – 2:00) | **Remotely Sensed SST via ERDDAP:** Discovering JPL MUR SST (`jplMURSST41`), space-time point extraction (`rxtracto`), & gridded Alaska raster slices (`griddap`) | Sean McAllister |
+| **9:00 – 9:45 AM** | **Hour 1** (0:00 – 1:00) | **Welcome & OBIS Data Access:** Taxonomic resolution via WoRMS, cloud-native `iobis/speciesgrids` S3 Parquet access, `robis` / `pyobis` occurrence queries, & QA/QC | Luke Thompson |
+| **9:45 – 10:30 AM** | **Hour 2** (1:00 – 2:00) | **Remotely Sensed SST & Sea Ice via ERDDAP:** Discovering JPL MUR SST (`jplMURSST41`) & NSIDC Polar Stereographic Sea Ice (`nsidcG02202v5nh1day`), point matchups, & gridded slices | Sean McAllister |
 | **10:30 – 10:45 AM** | *Break* | **Coffee Break & Troubleshooting** | All Instructors |
-| **10:45 – 11:25 AM** | **Hour 3** (2:00 – 3:00) | **Spatial Visualization:** Building `sf` Alaska basemaps & composing side-by-side OBIS occurrence + MUR SST maps with `patchwork` | Zack Gold |
-| **11:25 – 12:00 PM** | **Hour 4** (3:00 – 4:00) | **Ecological Synthesis:** Thermal niche summary statistics, kernel density plots across SST gradients, regional comparisons, & wrap-up | All Instructors |
+| **10:45 – 11:25 AM** | **Hour 3** (2:00 – 3:00) | **Spatial Visualization:** Building `sf` / `cartopy` Alaska & Polar Stereographic basemaps and composing side-by-side OBIS + satellite maps | Zack Gold |
+| **11:25 – 12:00 PM** | **Hour 4** (3:00 – 4:00) | **Ecological Synthesis:** Thermal & sea-ice niche summary statistics, kernel density curves, interspecific comparisons (Pacific Cod, Walrus, Bearded Seal), & wrap-up | All Instructors |
 
 ---
 
-## During the Workshop: Getting Help
-
-* **Sticky Notes System:** You will receive two sticky notes at check-in:
-  * 🟩 **Green:** Coding along smoothly / completed the checkpoint exercise.
-  * 🟥 **Pink/Red:** Stuck on an error or need an instructor to swing by your desk.
-* **Offline Backup Data:** Live satellite ERDDAP queries occasionally slow down when 40 laptops hit the same endpoint simultaneously. Pre-cached fallback `.rds` files are included in the `data/` directory of the repository so no one falls behind.
-* **Questions & Bug Reports:** Open an issue or post in **GitHub Discussions** on the workshop repository.
-
 ## Data Sources & Citations
 
-* **OBIS Species Grids:** OBIS (2025). *speciesgrids: gridded dataset of marine species occurrence (H3 resolution 7)*. Ocean Biodiversity Information System. `s3://obis-products/speciesgrids/h3_7/`
-* **OBIS Point Occurrences:** Ocean Biodiversity Information System (OBIS). Intergovernmental Oceanographic Commission of UNESCO. [https://obis.org](https://obis.org)
-* **JPL MUR SST v4.1:** JPL MUR MEaSUREs Project. *GHRSST Level 4 MUR Global Foundation Sea Surface Temperature Analysis (v4.1)* (`jplMURSST41`), accessed via NOAA CoastWatch West Coast Regional Node ERDDAP (`https://coastwatch.pfeg.noaa.gov/erddap/`).
+* **OBIS Species Grids:** OBIS (2025). *speciesgrids: gridded dataset of marine species occurrence (H3 resolution 7)*. `s3://obis-products/speciesgrids/h3_7/`
+* **OBIS Point Occurrences:** Ocean Biodiversity Information System (OBIS). Intergovernmental Oceanographic Commission of UNESCO. <https://obis.org>
+* **JPL MUR SST v4.1:** JPL MUR MEaSUREs Project. *GHRSST Level 4 MUR Global Foundation Sea Surface Temperature Analysis (v4.1)* (`jplMURSST41`), via NOAA CoastWatch / PolarWatch ERDDAP.
+* **NOAA/NSIDC Sea Ice Concentration CDR:** Meier, W. N., et al. *NOAA/NSIDC Climate Data Record of Passive Microwave Sea Ice Concentration, Version 5 / Version 4* (`nsidcG02202v5nh1day`), via NOAA PolarWatch ERDDAP (<https://polarwatch.noaa.gov/erddap/>).
