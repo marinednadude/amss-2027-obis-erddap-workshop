@@ -1,6 +1,18 @@
 project:
   type: website
   output-dir: _site
+  render:
+    - index.qmd
+    - participant-guide.qmd
+    - code-of-conduct.qmd
+    - tutorial/pacific-cod-obis-sst.qmd
+    - tutorial/pacific-cod-obis-sst-python.qmd
+    - tutorial/walrus-obis-sea-ice.qmd
+    - tutorial/bearded-seal-obis-sea-ice.qmd
+
+execute:
+  freeze: auto
+  eval: false
 
 website:
   title: "AMSS 2027: OBIS + ERDDAP Workshop"
